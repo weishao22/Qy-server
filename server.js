@@ -19,6 +19,7 @@ const mcstatus = require('./site/services/mcstatus');
 const danmakuService = require('./site/services/danmaku');
 const commentsService = require('./site/services/comments');
 const layoutStore = require('./site/layout');
+const { buildBlocksFromHtml } = require('./site/migrate');
 const contentDb = require('./site/db');
 
 // ==================== AI 配置 ====================
@@ -538,11 +539,13 @@ app.post('/api/admin/content/seed', requireAuth, (req, res) => {
 });
 
 /* ---------------- 页面区块布局 ---------------- */
-app.get('/api/site/layout', (req, res) => {
-  const sitePath = layoutStore.normalizePath(req.query.path || '/');
+app.get('/api/site/layout', requireAuth, (req, res) => {
+  const sitePath = resolveBlockPage(req.query.path);
+  if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
   const blocks = layoutStore.getLayout(sitePath);
   res.setHeader('Cache-Control', 'no-cache');
-  res.json({ path: sitePath, exists: blocks !== null, blocks: blocks || [] });
+  res.json({ path: sitePath, exists: blocks !== null, blocks: blocks || [],
+    originals: cms.listOriginalSections(resolveHtmlFile(sitePath)), hiddenOriginals: layoutStore.getHiddenOriginals(sitePath) });
 });
 
 function parseCookies(req) {
@@ -734,11 +737,22 @@ app.post('/api/admin/block-preview', requireAuth, (req, res) => {
   res.json({ html });
 });
 
-function layoutUnavailable(req, res) {
-  res.status(409).json({ error: '区块编辑暂不可用，已有布局仍保留' });
+function resolveBlockPage(value) {
+  if (typeof value !== 'string' || !/^\/(?!\/)/.test(value) || /[?#\\]/.test(value)) return null;
+  try {
+    const file = resolveHtmlFile(layoutStore.normalizePath(value));
+    return file ? cms.toSitePath(file) : null;
+  } catch {
+    return null;
+  }
 }
 
-app.post(['/api/admin/layout/migrate', '/api/admin/layout/import-static'], requireAuth, layoutUnavailable);
+app.post('/api/admin/layout/import-static', requireAuth, (req, res) => {
+  const sitePath = resolveBlockPage(req.body?.path);
+  if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
+  const blocks = buildBlocksFromHtml(fs.readFileSync(resolveHtmlFile(sitePath), 'utf8'));
+  res.json({ blocks, html: layoutStore.renderBlocks(blocks, { sitePath }) });
+});
 
 function isValidImage(buffer, ext) {
   if (!buffer || buffer.length < 4) return false;
@@ -786,7 +800,35 @@ app.post('/api/admin/upload', requireAuth, (req, res) => {
   res.json({ ok: true, url });
 });
 
-app.route('/api/site/layout').put(requireAuth, layoutUnavailable).delete(requireAuth, layoutUnavailable);
+app.route('/api/site/layout')
+  .put(requireAuth, (req, res) => {
+    const sitePath = resolveBlockPage(req.body?.path);
+    if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
+    const blocks = req.body.blocks;
+    const hiddenOriginals = req.body.hiddenOriginals;
+    if (hiddenOriginals !== undefined) {
+      const validIds = new Set(cms.listOriginalSections(resolveHtmlFile(sitePath)).map(({ id }) => id));
+      if (!Array.isArray(hiddenOriginals) || hiddenOriginals.length > validIds.size ||
+          new Set(hiddenOriginals).size !== hiddenOriginals.length || hiddenOriginals.some((id) => !validIds.has(id))) {
+        return res.status(400).json({ error: '原页面区段已变更，请刷新后重试' });
+      }
+    }
+    const ids = new Set();
+    if (!Array.isArray(blocks) || blocks.length > 200 || blocks.some((block) => {
+      if (!block || typeof block.id !== 'string' || !/^[\w-]{1,80}$/.test(block.id) || ids.has(block.id) ||
+          !layoutStore.TYPES.some(({ type }) => type === block.type) || !block.props ||
+          typeof block.props !== 'object' || Array.isArray(block.props)) return true;
+      ids.add(block.id);
+      return false;
+    })) return res.status(400).json({ error: '区块格式无效，最多支持 200 个区块' });
+    layoutStore.renderBlocks(blocks, { sitePath });
+    res.json({ ok: true, path: sitePath, blocks: layoutStore.setLayout(sitePath, blocks, { publish: true, hiddenOriginals }) });
+  })
+  .delete(requireAuth, (req, res) => {
+    const sitePath = resolveBlockPage(req.query.path);
+    if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
+    res.json({ ok: true, removed: layoutStore.removeLayout(sitePath) });
+  });
 
 /* ---------------- 设置 ---------------- */
 
@@ -931,31 +973,25 @@ app.use('/uploads', express.static(UPLOAD_DIR, { index: false, maxAge: '30d' }))
 
 /* ---------------- 站点页面 ---------------- */
 
-function safeJoin(urlPath) {
-  const decoded = decodeURIComponent(String(urlPath).split('?')[0]);
+function safeJoin(root, decoded) {
+  if (/[\\\0]/.test(decoded)) return null;
   const normalized = path.posix.normalize(decoded).replace(/^\/+/, '');
   if (normalized.includes('..')) return null;
   const segments = normalized.split('/').filter(Boolean);
-  if (segments.length && RESERVED.has(segments[0])) return null;
+  if (segments.length && RESERVED.has(segments[0]) && !(root === WEB_DIR && segments[0] === 'test')) return null;
   if (segments.length && /^(\package(-lock)?\.json|\.env.*)$/i.test(segments[0])) return null;
-  return path.join(ROOT, segments.join(path.sep));
+  return path.join(root, segments.join(path.sep));
 }
 
 function resolveHtmlFile(urlPath) {
-  const target = safeJoin(urlPath);
-  if (!target) return null;
+  let decoded;
+  try { decoded = decodeURIComponent(urlPath); } catch { return null; }
   const candidates = [];
-  const webTarget = path.join(WEB_DIR, path.posix.normalize(decodeURIComponent(String(urlPath).split('?')[0])).replace(/^\/+/, ''));
-  if (urlPath.endsWith('/')) {
+  for (const root of [ROOT, WEB_DIR]) {
+    const target = safeJoin(root, decoded);
+    if (!target) continue;
+    if (!decoded.endsWith('/')) candidates.push(target, `${target}.html`);
     candidates.push(path.join(target, 'index.html'));
-    candidates.push(path.join(webTarget, 'index.html'));
-  } else {
-    candidates.push(target);
-    candidates.push(`${target}.html`);
-    candidates.push(path.join(target, 'index.html'));
-    candidates.push(webTarget);
-    candidates.push(`${webTarget}.html`);
-    candidates.push(path.join(webTarget, 'index.html'));
   }
   for (const candidate of candidates) {
     try {
@@ -997,9 +1033,14 @@ app.get(/^\/(?!api\/|admin\/?$|admin-assets\/).*/, (req, res, next) => {
     return;
   }
   try {
-    const html = cms.renderPage(file);
+    const blockEditor = req.query.edit === '1';
+    if (blockEditor && (!adminEnabled || !auth.validateSession(getSessionToken(req)) || auth.mustChangePassword())) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.redirect(`/admin?editPage=${encodeURIComponent(cms.toSitePath(file))}`);
+    }
+    const html = cms.renderPage(file, { blockEditor });
     res.setHeader('Content-Type', MIME['.html']);
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', blockEditor ? 'private, no-store' : 'no-cache');
     res.send(html);
   } catch (error) {
     next(error);

@@ -50,7 +50,7 @@ const ALLOWED_ATTRS = {
 };
 
 const EVENT_HANDLER_RE = /^on[a-z]+$/i;
-const JS_PROTOCOL_RE = /^\s*(javascript|vbscript|data|file):/i;
+const JS_PROTOCOL_RE = /^(javascript|vbscript|data|file):/i;
 
 function escAttr(value) {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
@@ -121,7 +121,7 @@ function sanitizeHtml(html) {
         if (!allowed || !allowed.includes(attrName)) continue;
         let attrValue = m[3] !== undefined ? m[3] : (m[4] || '');
         if (attrName === 'href' || attrName === 'src') {
-          if (JS_PROTOCOL_RE.test(attrValue)) attrValue = '';
+          if (JS_PROTOCOL_RE.test(attrValue.replace(/[\u0000-\u0020]/g, ''))) attrValue = '';
         }
         attrsHtml += ` ${attrName}="${escAttr(attrValue)}"`;
       }

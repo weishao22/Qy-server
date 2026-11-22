@@ -3,8 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const cheerio = require('cheerio');
 const settings = require('./settings');
 const { sanitizeHtml } = require('./sanitize');
+const marked = require('../web/lib/marked.min');
 
 const FILE = path.join(settings.DATA_DIR, 'pages-layout.json');
 let cache = { mtime: 0, data: null };
@@ -248,8 +250,11 @@ const TYPES = [
     type: 'html',
     label: '自定义 HTML',
     group: '高级',
-    defaults: { html: '' },
-    fields: [{ key: 'html', label: 'HTML', type: 'textarea', rows: 10 }]
+    defaults: { html: '', height: 460 },
+    fields: [
+      { key: 'html', label: 'HTML（支持 CSS 和 JavaScript，在独立框内运行）', type: 'textarea', rows: 10 },
+      { key: 'height', label: '显示高度（像素）', type: 'number' }
+    ]
   },
   {
     type: 'raw',
@@ -279,7 +284,7 @@ const TYPE_MAP = new Map(TYPES.map((item) => [item.type, item]));
 /* ---------------- 存储 ---------------- */
 
 function blank() {
-  return { version: 1, pages: {} };
+  return { version: 1, pages: {}, published: {}, hiddenOriginals: {} };
 }
 
 function normalizeBlock(block) {
@@ -294,7 +299,8 @@ function normalizeBlock(block) {
 function normalizePath(p) {
   let value = String(p || '/').split('?')[0];
   if (!value.startsWith('/')) value = '/' + value;
-  if (value.length > 1 && !value.endsWith('/')) value += '/';
+  if (/\.html?\/$/i.test(value)) value = value.slice(0, -1);
+  if (value.length > 1 && !value.endsWith('/') && !/\.html?$/i.test(value)) value += '/';
   return value;
 }
 
@@ -315,7 +321,15 @@ function load() {
         pages[normalizePath(key)] = list.filter((b) => b && b.type).map(normalizeBlock);
       }
     }
-    const data = { version: 1, pages };
+    const published = {};
+    for (const key of Object.keys(raw?.published || {})) {
+      if (raw.published[key] === true) published[normalizePath(key)] = true;
+    }
+    const hiddenOriginals = {};
+    for (const [key, values] of Object.entries(raw?.hiddenOriginals || {})) {
+      if (Array.isArray(values)) hiddenOriginals[normalizePath(key)] = values.filter((id) => typeof id === 'string');
+    }
+    const data = { version: 1, pages, published, hiddenOriginals };
     cache = { mtime: stat.mtimeMs, data };
     return data;
   } catch {
@@ -331,17 +345,25 @@ function persist(data) {
   cache = { mtime: fs.statSync(FILE).mtimeMs, data };
 }
 
-function getLayout(sitePath) {
+function getLayout(sitePath, { publishedOnly = false } = {}) {
   const data = load();
   const key = normalizePath(sitePath);
+  if (publishedOnly && data.published[key] !== true) return null;
   if (!Object.prototype.hasOwnProperty.call(data.pages, key)) return null;
   return data.pages[key];
 }
 
-function setLayout(sitePath, blocks) {
+function getHiddenOriginals(sitePath) {
+  return load().hiddenOriginals[normalizePath(sitePath)] || [];
+}
+
+function setLayout(sitePath, blocks, { publish = false, hiddenOriginals } = {}) {
   const data = load();
   const key = normalizePath(sitePath);
   data.pages[key] = (Array.isArray(blocks) ? blocks : []).filter((b) => b && b.type).map(normalizeBlock);
+  if (publish) data.published[key] = true;
+  if (hiddenOriginals?.length) data.hiddenOriginals[key] = hiddenOriginals;
+  else if (hiddenOriginals) delete data.hiddenOriginals[key];
   persist(data);
   return data.pages[key];
 }
@@ -351,6 +373,8 @@ function removeLayout(sitePath) {
   const key = normalizePath(sitePath);
   if (Object.prototype.hasOwnProperty.call(data.pages, key)) {
     delete data.pages[key];
+    delete data.published[key];
+    delete data.hiddenOriginals[key];
     persist(data);
     return true;
   }
@@ -367,6 +391,25 @@ function esc(value) {
     .replace(/"/g, '&quot;');
 }
 
+function webUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    return /^https?:$/.test(new URL(value, 'https://localhost/').protocol) ? value : '';
+  } catch {
+    return '';
+  }
+}
+
+function bilibiliPlayerUrl(value) {
+  if (typeof value !== 'string') return '';
+  const src = value.trim();
+  try {
+    const url = new URL(src.startsWith('//') ? `https:${src}` : src);
+    if (url.origin === 'https://player.bilibili.com' && url.pathname === '/player.html' && !url.username && !url.password) return url.href;
+  } catch { /* Not a Bilibili player URL. */ }
+  return '';
+}
+
 function normalizeImages(list) {
   if (!Array.isArray(list)) return [];
   return list
@@ -379,12 +422,13 @@ function bodyHtml(type, props, ctx) {
   const p = props || {};
   switch (type) {
     case 'hero': {
-      const style = p.image
-        ? `background:linear-gradient(135deg,rgba(248,165,194,.82),rgba(165,109,226,.82)),url('${esc(p.image)}') center/cover;`
+      const image = webUrl(p.image);
+      const style = image
+        ? `background:linear-gradient(135deg,rgba(248,165,194,.82),rgba(165,109,226,.82)),url('${esc(encodeURI(image).replace(/'/g, '%27').replace(/\\/g, '%5C'))}') center/cover;`
         : `background:${esc(p.bg || 'linear-gradient(135deg,#f8a5c2,#a56de2)')};`;
       const buttons = (Array.isArray(p.buttons) ? p.buttons : [])
         .filter((b) => b && (b.label || b.url))
-        .map((b) => `<a class="qy-hero-btn" href="${esc(b.url || '#')}">${esc(b.label || b.url)}</a>`)
+        .map((b) => `<a class="qy-hero-btn" href="${esc(webUrl(b.url) || '#')}">${esc(b.label || b.url)}</a>`)
         .join('');
       return `<section class="qy-block qy-hero" style="${style}"><div class="qy-hero-inner">` +
         `<h1>${esc(p.title || '')}</h1><p>${esc(p.subtitle || '')}</p>` +
@@ -398,7 +442,7 @@ function bodyHtml(type, props, ctx) {
     case 'text':
       return `<section class="qy-block qy-text">${sanitizeHtml(p.html || '')}</section>`;
     case 'markdown':
-      return `<section class="qy-block"><div class="qy-md" data-qy-md>${esc(p.text || '')}</div></section>`;
+      return `<section class="qy-block"><div class="qy-md">${sanitizeHtml(marked.parse(String(p.text || ''), { headerIds: false }))}</div></section>`;
     case 'quote':
       return `<section class="qy-block"><blockquote class="qy-quote">${esc(p.text || '')}` +
         (p.cite ? `<cite>—— ${esc(p.cite)}</cite>` : '') + `</blockquote></section>`;
@@ -406,7 +450,7 @@ function bodyHtml(type, props, ctx) {
       return `<section class="qy-block"><div class="qy-notice qy-notice-${esc(p.tone || 'pink')}">` +
         (p.title ? `<strong>${esc(p.title)}</strong>` : '') + `<div>${esc(p.text || '').replace(/\r?\n/g, '<br>')}</div></div></section>`;
     case 'image':
-      if (!p.src) return '';
+      if (!webUrl(p.src)) return '';
       return `<section class="qy-block qy-figure" style="max-width:${esc(p.width || '100%')}">` +
         `<img src="${esc(p.src)}" alt="${esc(p.alt || '')}" loading="lazy">` +
         (p.caption ? `<figcaption>${esc(p.caption)}</figcaption>` : '') + `</section>`;
@@ -414,9 +458,9 @@ function bodyHtml(type, props, ctx) {
       const images = normalizeImages(p.images);
       if (!images.length) return '';
       const slides = images.map((img) => `<div class="qy-carousel-slide">` +
-        (img.link ? `<a href="${esc(img.link)}">` : '') +
-        `<img src="${esc(img.src)}" alt="${esc(img.alt)}" loading="lazy">` +
-        (img.link ? `</a>` : '') +
+        (webUrl(img.link) ? `<a href="${esc(img.link)}">` : '') +
+        `<img src="${esc(webUrl(img.src))}" alt="${esc(img.alt)}" loading="lazy">` +
+        (webUrl(img.link) ? `</a>` : '') +
         (img.alt ? `<span>${esc(img.alt)}</span>` : '') + `</div>`).join('');
       return `<section class="qy-block"><div class="qy-carousel">${slides}</div></section>`;
     }
@@ -424,20 +468,21 @@ function bodyHtml(type, props, ctx) {
       const images = normalizeImages(p.images);
       if (!images.length) return '';
       return `<section class="qy-block"><div class="qy-gallery">` + images.map((img) =>
-        `<figure><img src="${esc(img.src)}" alt="${esc(img.alt)}" loading="lazy">` +
+        `<figure><img src="${esc(webUrl(img.src))}" alt="${esc(img.alt)}" loading="lazy">` +
         (img.alt ? `<figcaption>${esc(img.alt)}</figcaption>` : '') + `</figure>`).join('') + `</div></section>`;
     }
     case 'video': {
-      if (!p.url) return '';
+      if (!webUrl(p.url)) return '';
       const height = Math.max(160, Math.min(1200, Number(p.height) || 420));
       if (/\.(mp4|webm|ogg)(\?|$)/i.test(p.url)) {
-        return `<section class="qy-block"><video class="qy-video" controls ${p.poster ? `poster="${esc(p.poster)}"` : ''} src="${esc(p.url)}"></video></section>`;
+        return `<section class="qy-block"><video class="qy-video" controls ${webUrl(p.poster) ? `poster="${esc(p.poster)}"` : ''} src="${esc(p.url)}"></video></section>`;
       }
-      return `<section class="qy-block"><iframe class="qy-iframe" style="height:${height}px" src="${esc(p.url)}" allowfullscreen loading="lazy"></iframe></section>`;
+      const player = bilibiliPlayerUrl(p.url);
+      return `<section class="qy-block"><iframe class="qy-iframe" style="height:${height}px" src="${esc(player || p.url)}" sandbox="allow-scripts allow-presentation${player ? ' allow-same-origin' : ''}" allowfullscreen loading="lazy"></iframe></section>`;
     }
     case 'card': {
       const button = p.buttonLabel
-        ? `<a class="qy-card-btn" href="${esc(p.buttonUrl || '#')}">${esc(p.buttonLabel)}</a>`
+        ? `<a class="qy-card-btn" href="${esc(webUrl(p.buttonUrl) || '#')}">${esc(p.buttonLabel)}</a>`
         : '';
       return `<section class="qy-block"><div class="qy-card"><h3>${esc(p.title || '')}</h3>` +
         `<div class="qy-card-text">${esc(p.text || '').replace(/\r?\n/g, '<br>')}</div>${button}</div></section>`;
@@ -447,7 +492,7 @@ function bodyHtml(type, props, ctx) {
       if (!items.length) return '';
       return `<section class="qy-block"><div class="qy-cards">` + items.map((item) => {
         const icon = item.icon || item.i || '';
-        const link = item.link || item.url || '';
+        const link = webUrl(item.link || item.url);
         const inner = `${icon ? `<i class="${esc(icon)}"></i>` : ''}<h3>${esc(item.title || '')}</h3><p>${esc(item.text || item.desc || '')}</p>`;
         return link ? `<a class="qy-card-grid-item" href="${esc(link)}">${inner}</a>` : `<div class="qy-card-grid-item">${inner}</div>`;
       }).join('') + `</div></section>`;
@@ -478,7 +523,7 @@ function bodyHtml(type, props, ctx) {
       const links = Array.isArray(p.links) ? p.links : [];
       return `<section class="qy-block"><div class="qy-links-block">` +
         (p.title ? `<h3>${esc(p.title)}</h3>` : '') +
-        `<div class="qy-links">` + links.filter((l) => l && l.url).map((l) =>
+        `<div class="qy-links">` + links.filter((l) => l && webUrl(l.url)).map((l) =>
           `<a href="${esc(l.url)}">${l.icon ? `<i class="${esc(l.icon)}"></i>` : ''} ${esc(l.label || l.url)}</a>`).join('') +
         `</div></div></section>`;
     }
@@ -513,11 +558,24 @@ function bodyHtml(type, props, ctx) {
         `<div class="qy-data" data-qy-data="gallery" data-limit="${Math.max(0, Number(p.limit) || 0)}">` +
         `<div class="qy-data-loading">加载中…</div></div></div></section>`;
     case 'iframe': {
-      if (!p.url) return '';
+      if (!webUrl(p.url)) return '';
       const height = Math.max(160, Math.min(1600, Number(p.height) || 460));
-      return `<section class="qy-block"><iframe class="qy-iframe" style="height:${height}px" src="${esc(p.url)}" loading="lazy"></iframe></section>`;
+      const player = bilibiliPlayerUrl(p.url);
+      return `<section class="qy-block"><iframe class="qy-iframe" style="height:${height}px" src="${esc(player || p.url)}" sandbox="allow-scripts allow-presentation${player ? ' allow-same-origin' : ''}" allowfullscreen loading="lazy"></iframe></section>`;
     }
-    case 'html':
+    case 'html': {
+      if (typeof p.html !== 'string' || !p.html.trim()) return '';
+      const height = Math.max(120, Math.min(2400, Number(p.height) || 460));
+      const $ = cheerio.load(p.html.trim(), {}, false);
+      const nodes = $.root().contents().toArray().filter((node) => node.type !== 'comment' && (node.type !== 'text' || node.data.trim()));
+      if (nodes.length === 1 && nodes[0].tagName === 'iframe' && $(nodes[0]).attr('srcdoc') === undefined) {
+        const player = bilibiliPlayerUrl($(nodes[0]).attr('src'));
+        if (player) {
+          return `<section class="qy-block qy-raw"><iframe class="qy-iframe" style="height:${height}px" title="Bilibili 播放器" src="${esc(player)}" sandbox="allow-scripts allow-presentation allow-same-origin" allowfullscreen loading="lazy"></iframe></section>`;
+        }
+      }
+      return `<section class="qy-block qy-raw"><iframe class="qy-iframe" style="height:${height}px" title="自定义 HTML" sandbox="allow-scripts allow-forms allow-presentation" allowfullscreen srcdoc="${esc(p.html)}"></iframe></section>`;
+    }
     case 'raw':
       return `<section class="qy-block qy-raw">${sanitizeHtml(p.html || '')}</section>`;
     case 'divider':
@@ -546,6 +604,7 @@ function renderBlocks(blocks, ctx) {
 module.exports = {
   TYPES,
   getLayout,
+  getHiddenOriginals,
   setLayout,
   removeLayout,
   renderBlocks,

@@ -24,6 +24,7 @@ function buildBlocksFromHtml(html) {
     const tag = String(el.tagName || '').toLowerCase();
     if (SKIP_TAGS.indexOf(tag) >= 0) return;
     const $el = $(el);
+    if ($el.is('#menu-box, #footer, footer, #page-loader, #musicControl, #bgMusic, #qy-scrollbar')) return;
     $el.find('script').remove();
     const out = $.html(el);
     if (!out || !out.trim()) return;

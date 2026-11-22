@@ -173,3 +173,4 @@ body.qy-block-editing .qy-block-empty {
 .qy-chart-card { background: #fff; border: 1px solid #f1e7f1; border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(190,160,200,.1); }
 .qy-chart-title { margin: 0 0 16px; color: #3c3741; font-size: 1.35rem; }
 .qy-chart-canvas { width: 100%; max-height: 200px; display: block; }
+[data-qy-original-hidden] { display: none !important; }

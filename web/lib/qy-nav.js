@@ -371,7 +371,7 @@
         if (/^\/(admin|admin-assets|api|site)(\/|$)/.test(url.pathname)) return false;
         if (/\.(json|md|txt|xml|zip|png|jpe?g|webp|gif|svg|mp3|mp4|webm|ico)$/i.test(url.pathname)) return false;
         if (url.searchParams.get('edit') === '1') return false;
-        if (document.body.classList.contains('qy-edit-mode')) return false;
+        if (document.body.classList.contains('qy-edit-mode') || document.body.classList.contains('qy-block-editing')) return false;
         return true;
     }
 

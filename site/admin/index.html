@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow">
     <title>QYServer 管理后台</title>
-    <link rel="stylesheet" href="/admin-assets/style.css?v=20261115d">
+    <link rel="stylesheet" href="/admin-assets/style.css?v=20261121-editor">
 </head>
 
 <body>
@@ -25,7 +25,7 @@
             </label>
             <p class="form-error" id="login-error" hidden></p>
             <button type="submit" class="btn-primary" id="login-submit">登录</button>
-            <p class="login-hint">首次使用默认密码：<code>admin123</code>，登录后请立即修改。</p>
+            <p class="login-hint" id="login-hint">首次登录请使用部署时设置的初始密码。</p>
         </form>
     </div>
 
@@ -37,7 +37,7 @@
             </div>
             <nav class="tabs" id="tabs">
                 <button type="button" class="tab active" data-view="dashboard">控制台</button>
-                <button type="button" class="tab" data-view="content">内容</button>
+                <button type="button" class="tab" data-view="content">页面文字</button>
                 <button type="button" class="tab" data-view="datacontent">内容库</button>
                 <button type="button" class="tab" data-view="comments">评论</button>
                 <button type="button" class="tab" data-view="settings">设置</button>
@@ -66,25 +66,31 @@
         </section>
 
         <section class="view" id="view-content" hidden>
-            <div class="layout">
+            <div class="layout text-workspace">
                 <aside class="sidebar">
                     <div class="sidebar-head">
-                        <input type="search" id="search-input" placeholder="搜索文字内容…">
+                        <strong>选择页面或脚本</strong>
                     </div>
-                    <nav id="page-list" class="page-list"></nav>
+                    <nav id="page-list" class="page-list" aria-label="页面与脚本"></nav>
                 </aside>
 
                 <main class="editor">
+                    <label class="field mobile-page-picker"><span>页面或脚本</span><select id="page-picker"></select></label>
                     <div class="editor-head">
                         <div>
                             <h2 id="page-title">选择一个页面</h2>
                             <p class="editor-meta" id="page-meta"></p>
-                            <p class="editor-meta">区块编辑暂不可用；可在此编辑并发布页面文字。</p>
                         </div>
                         <div class="editor-head-actions">
                             <a class="btn-ghost" id="preview-link" href="/" target="_blank" rel="noopener" hidden>预览此页</a>
+                            <a class="btn-primary" id="block-edit-link" href="/?edit=1" target="_blank" rel="noopener" hidden>可视化区块编辑</a>
                         </div>
                     </div>
+                    <div class="text-toolbar">
+                        <label class="field"><span>查找文字</span><input type="search" id="search-input" placeholder="在当前范围搜索"></label>
+                        <label class="field"><span>显示</span><select id="entry-filter"><option value="all">全部文字</option><option value="dirty">未发布的修改</option><option value="published">已覆盖的文字</option></select></label>
+                    </div>
+                    <p class="text-result" id="entry-result" role="status">展开一条文字开始编辑。</p>
 
                     <div id="entries" class="entries"></div>
                     <div class="empty-state" id="empty-state">
@@ -94,10 +100,10 @@
             </div>
 
             <div class="savebar" id="savebar" hidden>
-                <span id="savebar-text">有未保存的修改</span>
+                <span id="savebar-text" role="status">有未发布的修改</span>
                 <div>
                     <button class="btn-ghost" id="discard-all">放弃全部</button>
-                    <button class="btn-primary" id="save-all">保存修改</button>
+                    <button class="btn-primary" id="save-all">发布修改</button>
                 </div>
             </div>
         </section>
@@ -164,26 +170,28 @@
                         <p>选择左侧内容类型查看列表</p>
                     </div>
 
-                    <div id="db-form-wrap" hidden>
-                        <div class="editor-head">
-                            <div>
+                    <dialog id="db-form-wrap" class="db-dialog" aria-labelledby="db-form-title">
+                        <form id="db-form">
+                            <header class="db-dialog-head">
                                 <h2 id="db-form-title">编辑内容</h2>
                                 <p class="editor-meta" id="db-form-meta"></p>
+                            </header>
+                            <div class="db-dialog-body">
+                                <input type="hidden" id="db-id">
+                                <div id="db-fields"></div>
+                                <label class="field" id="db-key-field"><span id="db-key-label">唯一标识（可留空）</span><input type="text" id="db-key"></label>
+                                <label class="field"><span>排序（数字越小越靠前）</span><input type="number" id="db-sortOrder" value="0"></label>
                             </div>
-                            <div class="editor-head-actions">
-                                <button type="button" class="btn-ghost" id="db-cancel">取消</button>
-                                <button type="button" class="btn-primary" id="db-save">保存</button>
-                                <button type="button" class="btn-ghost danger" id="db-delete">删除</button>
-                            </div>
-                        </div>
-                        <form id="db-form" class="settings-card">
-                            <input type="hidden" id="db-id">
-                            <label class="field"><span>类型</span><input type="text" id="db-type" readonly></label>
-                            <label class="field"><span>键名（唯一标识，可留空自动生成）</span><input type="text" id="db-key" placeholder="例如 gallery-001"></label>
-                            <div id="db-fields"></div>
-                            <label class="field"><span>排序（数字越小越靠前）</span><input type="number" id="db-sortOrder" value="0"></label>
+                            <footer class="db-dialog-foot">
+                                <p class="form-error" id="db-form-error" role="alert" hidden></p>
+                                <div class="db-dialog-actions">
+                                    <button type="button" class="btn-ghost danger" id="db-delete">删除</button>
+                                    <button type="button" class="btn-ghost" id="db-cancel">取消</button>
+                                    <button type="submit" class="btn-primary" id="db-save">保存</button>
+                                </div>
+                            </footer>
                         </form>
-                    </div>
+                    </dialog>
                 </main>
             </div>
         </section>
@@ -278,7 +286,7 @@
 
     <div class="toast" id="toast" hidden></div>
 
-    <script src="/admin-assets/app.js?v=20261115d"></script>
+    <script src="/admin-assets/app.js?v=20261121-editor2"></script>
     <script src="/admin-assets/dashboard.js?v=20261115d"></script>
 </body>
 

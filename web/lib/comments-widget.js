@@ -270,16 +270,14 @@
             }).catch(function () {});
         }
 
+        if (!target || target.getAttribute('data-qy-comments-init') === '1') return;
+        target.setAttribute('data-qy-comments-init', '1');
         return getConfig().then(function (config) {
             var cfg = (config && config.comments) || {};
-            if (!target) return;
             if (cfg.enabled === false) {
                 mountNotice(target, '评论已关闭');
                 return;
             }
-            if (target.getAttribute('data-qy-comments-init') === '1') return;
-            target.setAttribute('data-qy-comments-init', '1');
-
             if (cfg.mode === 'thirdparty' && cfg.serverUrl) {
                 if (cfg.provider === 'waline') return initWaline(target, pagePath, cfg, options);
                 return initTwikoo(target, pagePath, cfg, options);
@@ -312,13 +310,6 @@
     function initPage() {
         document.querySelectorAll('#tcomment').forEach(function (node) {
             init({ el: node, path: location.pathname, pageview: true });
-        });
-        document.querySelectorAll('[data-qy-comments]').forEach(function (node) {
-            init({
-                el: node,
-                path: node.getAttribute('data-qy-path') || location.pathname,
-                pageview: true
-            });
         });
     }
 

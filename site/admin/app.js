@@ -6,6 +6,7 @@ const state = {
     entries: [],
     currentPage: null,
     currentSource: null,
+    scopeSelected: false,
     query: '',
     dirty: new Map(),
     stats: { overrides: 0 },
@@ -21,6 +22,10 @@ const appView = el('app-view');
 const loginForm = el('login-form');
 const loginError = el('login-error');
 const passwordModal = el('password-modal');
+const editPage = new URLSearchParams(location.search).get('editPage');
+const returnToEditor = editPage && /^\/(?!\/)/.test(editPage) && !/[\\?#\s\u0000-\u001f]/.test(editPage)
+    ? `${editPage}?edit=1` : null;
+if (returnToEditor) el('login-hint').textContent = '登录后将返回可视化区块编辑器。';
 
 function showToast(message, kind = 'info') {
     const toast = el('toast');
@@ -58,11 +63,16 @@ async function api(url, options = {}) {
 
 function showApp(authenticated, mustChange = false) {
     state.mustChange = authenticated && mustChange;
+    if (!authenticated || state.mustChange) el('db-form-wrap').close();
     loginView.hidden = authenticated;
     appView.hidden = !authenticated || state.mustChange;
     if (state.mustChange) {
         openPasswordDialog();
     } else if (authenticated) {
+        if (returnToEditor) {
+            location.replace(returnToEditor);
+            return;
+        }
         loadPages();
         switchView('dashboard');
         loadComments();
@@ -82,7 +92,7 @@ function switchView(name) {
     if (name === 'comments') loadComments();
     if (name === 'settings') loadSettings();
     if (name === 'dashboard' && window.QYDashboard) window.QYDashboard.init();
-    if (name === 'content' && state.pages.length && !state.currentPage && !state.currentSource) {
+    if (name === 'content' && state.pages.length && !state.scopeSelected) {
         selectPage(state.pages[0].sitePath);
     }
     if (name === 'datacontent') {
@@ -190,7 +200,7 @@ async function loadPages() {
         state.stats = data.stats;
         renderPages();
         renderStats();
-        if (state.pages.length && !state.currentPage && !state.currentSource && !el('view-content').hidden) {
+        if (state.pages.length && !state.scopeSelected && !el('view-content').hidden) {
             selectPage(state.pages[0].sitePath);
         }
     } catch (error) {
@@ -209,12 +219,17 @@ function pageLabel(sitePath) {
 
 function renderPages() {
     const nav = el('page-list');
+    const picker = el('page-picker');
+    picker.replaceChildren(new Option('全部页面与脚本', ''));
+    const pageOptions = document.createElement('optgroup');
+    pageOptions.label = '页面';
+    picker.append(pageOptions);
     nav.textContent = '';
     const all = document.createElement('button');
     all.type = 'button';
     all.className = 'page-item';
     all.dataset.page = '';
-    all.innerHTML = '<span class="label">全部页面文字</span>';
+    all.innerHTML = '<span class="label">全部页面与脚本</span>';
     if (!state.currentPage && !state.currentSource) all.classList.add('active');
     all.addEventListener('click', () => {
         state.currentSource = null;
@@ -223,6 +238,7 @@ function renderPages() {
     nav.appendChild(all);
 
     for (const page of state.pages) {
+        pageOptions.append(new Option(pageLabel(page.sitePath), `page:${page.sitePath}`));
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'page-item';
@@ -240,11 +256,15 @@ function renderPages() {
     }
 
     if (state.sources.length) {
+        const sourceOptions = document.createElement('optgroup');
+        sourceOptions.label = '共享组件与脚本';
+        picker.append(sourceOptions);
         const divider = document.createElement('div');
         divider.className = 'sidebar-divider';
-        divider.textContent = '数据与文档内容';
+        divider.textContent = '共享组件与脚本';
         nav.appendChild(divider);
         for (const source of state.sources) {
+            sourceOptions.append(new Option(source.label, `source:${source.route}`));
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'page-item';
@@ -262,50 +282,61 @@ function renderPages() {
             nav.appendChild(button);
         }
     }
+    highlightPages();
 }
 
 function highlightPages() {
-    document.querySelectorAll('.page-item').forEach((item) => {
-        if (item.dataset.source) {
-            item.classList.toggle('active', state.currentSource === item.dataset.source);
-        } else {
-            const value = item.dataset.page || null;
-            item.classList.toggle('active', !state.currentSource && state.currentPage === value);
-        }
+    el('page-picker').value = state.currentSource ? `source:${state.currentSource}` : state.currentPage ? `page:${state.currentPage}` : '';
+    document.querySelectorAll('#page-list .page-item').forEach((item) => {
+        const active = item.dataset.source ? state.currentSource === item.dataset.source
+            : !state.currentSource && state.currentPage === (item.dataset.page || null);
+        item.classList.toggle('active', active);
+        if (active) item.setAttribute('aria-current', 'true');
+        else item.removeAttribute('aria-current');
     });
 }
 
+el('page-picker').addEventListener('change', ({ target }) => {
+    if (target.value.startsWith('source:')) selectSource(target.value.slice(7));
+    else selectPage(target.value.slice(5) || null);
+});
+
 /* ---------------- 条目加载与渲染 ---------------- */
 async function selectPage(sitePath) {
+    state.scopeSelected = true;
     state.currentPage = sitePath;
     state.currentSource = null;
     highlightPages();
     const preview = el('preview-link');
+    const blockEdit = el('block-edit-link');
+    blockEdit.hidden = !sitePath;
     if (sitePath) {
         preview.hidden = false;
         preview.href = sitePath;
+        blockEdit.href = `${sitePath}?edit=1`;
         el('page-title').textContent = pageLabel(sitePath);
         const page = state.pages.find((p) => p.sitePath === sitePath);
         el('page-meta').textContent = page
-            ? `${page.count} 段文字 · 源文件 ${page.file}`
+            ? `${page.count} 段可编辑文字`
             : '';
     } else {
         preview.hidden = true;
-        el('page-title').textContent = '全部页面文字';
-        el('page-meta').textContent = '按页面分组浏览全站文字，修改后一次性保存';
+        el('page-title').textContent = '全部页面与脚本';
+        el('page-meta').textContent = '按来源分组，可跨页面编辑后统一发布';
     }
     await loadEntries();
 }
 
 async function selectSource(route) {
+    state.scopeSelected = true;
     state.currentSource = route;
     state.currentPage = null;
     highlightPages();
     const source = state.sources.find((item) => item.route === route);
-    el('preview-link').hidden = false;
-    el('preview-link').href = route;
+    el('preview-link').hidden = true;
+    el('block-edit-link').hidden = true;
     el('page-title').textContent = source ? source.label : route;
-    el('page-meta').textContent = source ? `${source.count} 条内容 · 源文件 ${source.file}` : '';
+    el('page-meta').textContent = source ? `${source.count} 段可编辑文字` : '';
     await loadEntries();
 }
 
@@ -315,6 +346,9 @@ async function loadEntries() {
     if (state.currentSource) params.set('source', state.currentSource);
     else if (state.currentPage) params.set('page', state.currentPage);
     if (state.query) params.set('q', state.query);
+    el('entries').inert = true;
+    el('empty-state').hidden = true;
+    el('entry-result').textContent = '正在加载文字…';
     try {
         const data = await api(`/api/admin/entries?${params.toString()}`);
         if (request !== state.entriesRequest) return;
@@ -323,7 +357,12 @@ async function loadEntries() {
         renderStats();
         renderEntries();
     } catch (error) {
-        showToast(error.message, 'error');
+        if (request !== state.entriesRequest) return;
+        state.entries = [];
+        el('entries').replaceChildren();
+        el('entry-result').textContent = `加载失败：${error.message}`;
+    } finally {
+        if (request === state.entriesRequest) el('entries').inert = state.saving;
     }
 }
 
@@ -335,9 +374,14 @@ function renderEntries() {
     const container = el('entries');
     container.textContent = '';
     const empty = el('empty-state');
-    if (!state.entries.length) {
+    const filter = el('entry-filter').value;
+    const entries = state.entries.filter((entry) => filter === 'all' ||
+        (filter === 'dirty' ? state.dirty.has(entry.id) : entry.overridden));
+    el('entry-result').textContent = `${entries.length} 段文字${entries.length ? ' · 展开一条开始编辑' : ''}`;
+    if (!entries.length) {
         empty.hidden = false;
-        empty.textContent = state.query ? '没有找到匹配的文字。' : '这个页面没有可编辑的文字。';
+        empty.textContent = filter === 'dirty' ? '当前范围内没有未发布的修改。' : filter === 'published'
+            ? '当前范围内没有已覆盖的文字。' : state.query ? '没有找到匹配的文字，可切换到全部页面与脚本扩大范围。' : '这里没有可编辑的文字。';
         return;
     }
     empty.hidden = true;
@@ -345,7 +389,7 @@ function renderEntries() {
     let lastPage = null;
     const fragment = document.createDocumentFragment();
 
-    for (const entry of state.entries) {
+    for (const entry of entries) {
         const pageOfEntry = entry.pages && entry.pages[0] ? entry.pages[0] : '';
         if (!state.currentPage && !state.currentSource && pageOfEntry && pageOfEntry !== lastPage) {
             lastPage = pageOfEntry;
@@ -361,23 +405,31 @@ function renderEntries() {
     container.appendChild(fragment);
 }
 
+const ENTRY_LABELS = {
+    title: '浏览器标签页标题', description: '页面摘要', keywords: '页面关键词', video: '视频不支持提示',
+    audio: '音频不支持提示', h1: '页面主标题', h2: '章节标题', h3: '小节标题', p: '段落',
+    a: '链接文字', button: '按钮文字', li: '列表项', label: '表单标签', option: '选项'
+};
+
 function buildEntryCard(entry) {
     const id = entryId(entry);
     const pending = state.dirty.get(id);
-    const value = pending ? pending.value : entry.value;
+    const value = pending ? pending.value ?? entry.source : entry.value;
 
-    const card = document.createElement('div');
+    const card = document.createElement('details');
     card.className = 'entry';
     card.dataset.id = id;
     if (entry.overridden) card.classList.add('modified');
     if (pending) card.classList.add('dirty');
 
-    const head = document.createElement('div');
+    const head = document.createElement('summary');
     head.className = 'entry-head';
 
     const tag = document.createElement('span');
     tag.className = 'badge tag';
-    tag.textContent = entry.tag;
+    const label = Object.hasOwn(ENTRY_LABELS, entry.tag) ? ENTRY_LABELS[entry.tag]
+        : entry.type === 'attr' ? `页面属性 · ${entry.tag}` : entry.type === 'text' ? `页面文字 · ${entry.tag}` : entry.tag;
+    tag.textContent = label;
     head.appendChild(tag);
 
     if (entry.shared) {
@@ -393,15 +445,15 @@ function buildEntryCard(entry) {
         stale.textContent = '源文字已变更';
         head.appendChild(stale);
     }
-    if (pending) {
-        const badge = document.createElement('span');
-        badge.className = 'badge pending';
-        badge.textContent = '未保存';
-        head.appendChild(badge);
-    }
+    const status = document.createElement('span');
+    head.appendChild(status);
+    const snippet = document.createElement('span');
+    snippet.className = 'entry-snippet';
+    head.appendChild(snippet);
 
     const textarea = document.createElement('textarea');
     textarea.value = value;
+    textarea.setAttribute('aria-label', label);
     textarea.rows = Math.min(6, Math.max(2, Math.ceil(value.length / 52)));
     textarea.addEventListener('input', () => {
         const next = textarea.value;
@@ -414,21 +466,21 @@ function buildEntryCard(entry) {
                 source: entry.source,
                 value: next,
                 pages: entry.pages,
-                force: Boolean(pending && pending.force)
+                force: Boolean(state.dirty.get(id)?.force)
             });
         }
-        card.classList.toggle('dirty', state.dirty.has(id));
         updateSaveBar();
-        const badge = card.querySelector('.badge.pending');
-        if (state.dirty.has(id) && !badge) {
-            const created = document.createElement('span');
-            created.className = 'badge pending';
-            created.textContent = '未保存';
-            head.appendChild(created);
-        } else if (!state.dirty.has(id) && badge) {
-            badge.remove();
-        }
+        updateCard();
     });
+
+    function updateCard() {
+        const dirty = state.dirty.get(id);
+        card.classList.toggle('dirty', Boolean(dirty));
+        status.hidden = !dirty && !entry.overridden;
+        status.className = dirty ? 'badge pending' : 'badge shared';
+        status.textContent = dirty ? (dirty.value === null ? '待恢复原文' : '未发布') : '已发布';
+        snippet.textContent = textarea.value.trim().replace(/\s+/g, ' ').slice(0, 160) || '（空白）';
+    }
 
     const foot = document.createElement('div');
     foot.className = 'entry-foot';
@@ -462,7 +514,7 @@ function buildEntryCard(entry) {
                 force: true
             });
             textarea.value = entry.stored;
-            card.classList.add('dirty');
+            updateCard();
             updateSaveBar();
         });
         actions.appendChild(force);
@@ -473,7 +525,7 @@ function buildEntryCard(entry) {
         revert.type = 'button';
         revert.className = 'link-btn muted';
         revert.textContent = '恢复原文';
-        revert.addEventListener('click', async () => {
+        revert.addEventListener('click', () => {
             state.dirty.set(id, {
                 key: entry.key,
                 source: entry.source,
@@ -482,7 +534,7 @@ function buildEntryCard(entry) {
                 force: false
             });
             textarea.value = entry.source;
-            card.classList.add('dirty');
+            updateCard();
             updateSaveBar();
         });
         actions.appendChild(revert);
@@ -490,7 +542,11 @@ function buildEntryCard(entry) {
 
     foot.appendChild(actions);
 
-    card.append(head, textarea, foot);
+    const body = document.createElement('div');
+    body.className = 'entry-body';
+    body.append(textarea, foot);
+    updateCard();
+    card.append(head, body);
     return card;
 }
 
@@ -502,7 +558,7 @@ function updateSaveBar() {
         return;
     }
     bar.hidden = false;
-    el('savebar-text').textContent = `有 ${state.dirty.size} 处未保存的修改`;
+    el('savebar-text').textContent = `${state.dirty.size} 处未发布（含其他页面）`;
 }
 
 el('discard-all').addEventListener('click', () => {
@@ -518,6 +574,7 @@ el('save-all').addEventListener('click', async () => {
     state.saving = true;
     const button = el('save-all');
     button.disabled = true;
+    button.textContent = '发布中…';
     el('discard-all').disabled = true;
     el('entries').inert = true;
     const changes = Array.from(state.dirty.values()).map((item) => ({
@@ -533,7 +590,7 @@ el('save-all').addEventListener('click', async () => {
             body: JSON.stringify({ changes })
         });
         state.dirty.clear();
-        showToast(`已保存：更新 ${result.updated} 处，恢复 ${result.removed} 处`, 'ok');
+        showToast(`已发布：更新 ${result.updated} 处，恢复 ${result.removed} 处`, 'ok');
         await loadEntries();
         await loadPages();
         updateSaveBar();
@@ -542,6 +599,7 @@ el('save-all').addEventListener('click', async () => {
     } finally {
         state.saving = false;
         button.disabled = false;
+        button.textContent = '发布修改';
         el('discard-all').disabled = false;
         el('entries').inert = false;
     }
@@ -549,21 +607,14 @@ el('save-all').addEventListener('click', async () => {
 
 /* ---------------- 搜索 ---------------- */
 let searchTimer = null;
+el('entry-filter').addEventListener('change', () => {
+    if (!el('entries').inert) renderEntries();
+});
 el('search-input').addEventListener('input', (event) => {
     const value = event.target.value.trim();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
         state.query = value;
-        if (value) {
-            state.currentPage = null;
-            state.currentSource = null;
-            highlightPages();
-            el('page-title').textContent = `搜索：${value}`;
-            el('page-meta').textContent = '匹配到的全站文字（含数据与文档）';
-            el('preview-link').hidden = true;
-        } else if (!state.currentPage && !state.currentSource) {
-            el('page-title').textContent = '全部页面文字';
-        }
         loadEntries();
     }, 260);
 });
@@ -799,9 +850,10 @@ const dbState = {
     currentType: null,
     currentItem: null,
     currentParsed: {},
-    items: [],
-    request: 0
+    request: 0,
+    busy: false
 };
+const dbDialog = el('db-form-wrap');
 
 const DB_TYPE_LABELS = {
     gallery_image: '图廊图片',
@@ -819,7 +871,7 @@ async function loadDbTypes() {
     const dbTypes = Object.keys(DB_TYPE_LABELS);
     renderDbTypes(dbTypes);
     if (dbTypes.length) {
-        selectDbType(dbTypes[0]);
+        selectDbType(dbState.currentType || dbTypes[0]);
     }
 }
 
@@ -839,9 +891,6 @@ function renderDbTypes(types) {
 
 function selectDbType(type) {
     dbState.currentType = type;
-    dbState.currentItem = null;
-    el('db-form-wrap').hidden = true;
-    el('db-empty').hidden = true;
     document.querySelectorAll('#db-type-list .page-item').forEach((b) => {
         b.classList.toggle('active', b.dataset.type === type);
     });
@@ -851,23 +900,26 @@ function selectDbType(type) {
 async function loadDbItems(type) {
     if (type !== dbState.currentType) return;
     const request = ++dbState.request;
+    el('db-list-title').textContent = DB_TYPE_LABELS[type];
+    el('db-list-meta').textContent = '正在加载…';
+    el('db-list').replaceChildren();
+    el('db-empty').hidden = true;
     try {
         const data = await api(`/api/admin/content?type=${encodeURIComponent(type)}`);
         if (request !== dbState.request) return;
         const items = (data.items || []).map((r) => {
             try {
                 const parsed = JSON.parse(r.value || '{}');
-                return { ...r, parsed };
+                return { ...r, parsed: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {} };
             } catch {
                 return { ...r, parsed: {} };
             }
         });
-        dbState.items = items;
         renderDbItems(items);
     } catch (error) {
         if (request !== dbState.request) return;
-        dbState.items = [];
         renderDbItems([]);
+        el('db-empty').textContent = '加载失败，请刷新重试。';
         showToast('加载内容列表失败：' + error.message, 'error');
     }
 }
@@ -884,18 +936,20 @@ function renderDbItems(items) {
     if (!items || !items.length) {
         container.innerHTML = '';
         empty.hidden = false;
+        empty.textContent = '暂无内容，可点击「新建内容」添加。';
         return;
     }
     empty.hidden = true;
     container.innerHTML = '';
     items.forEach((item) => {
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'page-item db-row';
-        row.dataset.id = item.id;
         const preview = (() => {
             try {
                 const p = item.parsed || {};
                 if (item.type === 'faq_content' && item.title) return item.title;
+                if (item.type === 'changelog_entry' && p.date) return `${p.date} · ${p.title || '更新日志'}`;
                 if (p.title) return p.title;
                 if (p.name) return p.name;
                 if (p.text) return p.text.slice(0, 30);
@@ -905,10 +959,10 @@ function renderDbItems(items) {
             }
         })();
         row.innerHTML = `
-            <div class="db-row-main">${escapeHtml(preview)}</div>
-            <div class="db-row-meta">${escapeHtml(item.key || '')} · ${new Date(item.updatedAt * 1000).toLocaleString()}</div>
+            <span class="db-row-main">${escapeHtml(preview || item.key || '未命名')}</span>
+            <span class="db-row-meta">${escapeHtml(item.key || '')} · ${new Date(item.updatedAt * 1000).toLocaleString()}</span>
         `;
-        row.addEventListener('click', () => selectDbItem(item));
+        row.addEventListener('click', () => openDbEditor(item));
         container.appendChild(row);
     });
 }
@@ -984,7 +1038,7 @@ function renderDbFields(type, data) {
             input.type = 'text';
         }
         let val = data ? data[field.key] : '';
-        if (Array.isArray(val)) val = val.join('\n');
+        if (Array.isArray(val)) val = val.join(field.key === 'tags' ? ', ' : '\n');
         input.value = val == null ? '' : String(val);
         input.dataset.field = field.key;
         wrap.appendChild(input);
@@ -1000,7 +1054,7 @@ function collectDbValues() {
         const key = input.dataset.field;
         let val = input.value;
         if (key === 'tags') {
-            out[key] = val.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+            out[key] = val.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
         } else if (key === 'content') {
             out[key] = val;
         } else {
@@ -1010,69 +1064,46 @@ function collectDbValues() {
     return out;
 }
 
-function selectDbItem(item) {
+function openDbEditor(item) {
+    if (dbDialog.open || dbState.busy || !dbState.currentType) return;
+    const type = dbState.currentType;
+    const parsed = !item ? {} : type === 'faq_content' ? { title: item.title, content: item.value } : item.parsed;
     dbState.currentItem = item;
-    document.querySelectorAll('#db-list .db-row').forEach((r) => {
-        r.classList.toggle('active', r.dataset.id == item.id);
-    });
-
-    const parsed = item.type === 'faq_content'
-        ? { title: item.title, content: item.value }
-        : item.parsed;
     dbState.currentParsed = parsed;
-
-    el('db-id').value = item.id;
-    el('db-type').value = item.type;
-    el('db-key').value = item.key || '';
-    el('db-key').readOnly = item.type.startsWith('faq_');
-    el('db-sortOrder').value = item.sortOrder || 0;
-    renderDbFields(item.type, parsed);
-    if (item.type === 'faq_item') el('db-fields').querySelector('[data-field="id"]').readOnly = true;
-    const delBtn = el('db-delete');
-    if (delBtn) delBtn.hidden = false;
-
-    el('db-form-title').textContent = '编辑：' + (parsed.title || parsed.name || item.key || '未命名');
-    el('db-form-meta').textContent = 'ID：' + item.id + ' · 类型：' + item.type;
-    el('db-form-wrap').hidden = false;
-}
-
-function newDbItem() {
-    if (!dbState.currentType) {
-        showToast('请先选择内容类型', 'error');
-        return;
+    el('db-id').value = item?.id ?? '';
+    el('db-key').value = item?.key || '';
+    el('db-key').readOnly = Boolean(item && type === 'faq_content');
+    el('db-key').required = type === 'faq_content';
+    el('db-key-field').hidden = type === 'faq_item';
+    el('db-key-label').textContent = type === 'faq_content' ? '关联的 FAQ 问题编号' : '唯一标识（可留空自动生成）';
+    el('db-sortOrder').value = item?.sortOrder ?? 0;
+    renderDbFields(type, parsed);
+    if (type === 'faq_item') {
+        const idField = el('db-fields').querySelector('[data-field="id"]');
+        idField.readOnly = Boolean(item);
+        idField.required = true;
     }
-    dbState.currentItem = null;
-    dbState.currentParsed = {};
-    el('db-id').value = '';
-    el('db-type').value = dbState.currentType;
-    el('db-key').value = '';
-    el('db-key').readOnly = false;
-    el('db-sortOrder').value = 0;
-    renderDbFields(dbState.currentType, {});
-
-    el('db-form-title').textContent = '新建：' + (DB_TYPE_LABELS[dbState.currentType] || dbState.currentType);
-    el('db-form-meta').textContent = '类型：' + dbState.currentType;
-    el('db-delete').hidden = true;
-    el('db-form-wrap').hidden = false;
-
-    document.querySelectorAll('#db-list .db-row').forEach((r) => r.classList.remove('active'));
+    el('db-delete').hidden = !item;
+    el('db-form-title').textContent = item ? `编辑：${parsed.title || parsed.name || item.key}` : `新建${DB_TYPE_LABELS[type]}`;
+    el('db-form-meta').textContent = item ? `${DB_TYPE_LABELS[type]} · 记录 #${item.id}` : DB_TYPE_LABELS[type];
+    el('db-form-error').hidden = true;
+    dbDialog.showModal();
+    el('db-fields').querySelector('[data-field]:not([readonly])')?.focus();
 }
 
-function saveDbItem() {
+async function saveDbItem(event) {
+    event.preventDefault();
+    if (dbState.busy) return;
     const id = el('db-id').value || undefined;
-    const type = el('db-type').value.trim();
+    const type = dbState.currentType;
     let key = el('db-key').value.trim();
     const sortOrder = Number(el('db-sortOrder').value) || 0;
     const values = collectDbValues();
 
-    if (!type) {
-        showToast('类型不能为空', 'error');
-        return;
-    }
-
     const merged = Object.assign({}, dbState.currentParsed || {}, values);
     if ((type === 'faq_item' && !merged.id) || (type === 'faq_content' && !key)) {
-        showToast('请填写与 FAQ 问题关联的编号', 'error');
+        el('db-form-error').textContent = '请填写与 FAQ 问题关联的编号';
+        el('db-form-error').hidden = false;
         return;
     }
     if (type === 'faq_item' && merged.id) {
@@ -1090,26 +1121,35 @@ function saveDbItem() {
     const method = id ? 'PUT' : 'POST';
     const url = id ? `/api/admin/content/${id}` : '/api/admin/content';
 
-    api(url, { method, body: JSON.stringify(payload) })
-        .then(() => {
-            showToast(id ? '内容已更新' : '内容已新建', 'ok');
-            el('db-form-wrap').hidden = true;
-            loadDbItems(dbState.currentType);
-        })
-        .catch((error) => showToast('保存失败：' + error.message, 'error'));
+    await submitDbChange(url, { method, body: JSON.stringify(payload) }, id ? '内容已更新' : '内容已新建');
 }
 
 function deleteDbItem() {
-    if (!dbState.currentItem) return;
+    if (!dbState.currentItem || dbState.busy) return;
     if (!confirm('确定要删除此条内容吗？')) return;
-    api(`/api/admin/content/${dbState.currentItem.id}`, { method: 'DELETE' })
-        .then(() => {
-            showToast('内容已删除', 'ok');
-            el('db-form-wrap').hidden = true;
-            dbState.currentItem = null;
-            loadDbItems(dbState.currentType);
-        })
-        .catch((error) => showToast('删除失败：' + error.message, 'error'));
+    return submitDbChange(`/api/admin/content/${dbState.currentItem.id}`, { method: 'DELETE' }, '内容已删除');
+}
+
+async function submitDbChange(url, options, message) {
+    const errorBox = el('db-form-error');
+    const form = el('db-form');
+    dbState.busy = true;
+    form.inert = true;
+    errorBox.hidden = true;
+    el('db-save').textContent = options.method === 'DELETE' ? '正在删除…' : '正在保存…';
+    try {
+        await api(url, options);
+        dbDialog.close();
+        showToast(message, 'ok');
+        loadDbItems(dbState.currentType);
+    } catch (error) {
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+    } finally {
+        dbState.busy = false;
+        form.inert = false;
+        el('db-save').textContent = '保存';
+    }
 }
 
 function escapeHtml(str) {
@@ -1117,7 +1157,7 @@ function escapeHtml(str) {
     return String(str).replace(/[&<>]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
 }
 
-el('db-new')?.addEventListener('click', newDbItem);
+el('db-new').addEventListener('click', () => openDbEditor(null));
 el('db-refresh')?.addEventListener('click', () => loadDbItems(dbState.currentType));
 el('db-seed').addEventListener('click', async (event) => {
     if (!confirm('补齐缺失的初始内容？已有条目不会被覆盖，删除过的初始条目将恢复。')) return;
@@ -1133,12 +1173,11 @@ el('db-seed').addEventListener('click', async (event) => {
         button.disabled = false;
     }
 });
-el('db-cancel')?.addEventListener('click', () => { 
-    const wrap = el('db-form-wrap'); 
-    if (wrap) wrap.hidden = true; 
-    dbState.currentItem = null; 
+el('db-cancel').addEventListener('click', () => dbDialog.close());
+dbDialog.addEventListener('cancel', (event) => {
+    if (dbState.busy) event.preventDefault();
 });
-el('db-save')?.addEventListener('click', saveDbItem);
-el('db-delete')?.addEventListener('click', deleteDbItem);
+el('db-form').addEventListener('submit', saveDbItem);
+el('db-delete').addEventListener('click', deleteDbItem);
 
 window.AdminApp = { api, showToast, el, state, switchView };

@@ -58,7 +58,18 @@
         '#qy-block-modal .qy-primary{background:linear-gradient(135deg,#f8a5c2,#f0789d);color:#fff;}',
         '#qy-block-modal .qy-ghost{background:#f6eef3;color:#a15a78;}',
         '#qy-block-modal .qy-live-tip{font-size:11.5px;color:#b3a7bb;margin-top:6px;}',
-        '@media(max-width:900px){#qy-blocks-library{display:none}}'
+        '#qy-blocks-library[hidden]{display:none}',
+        '#qy-original-panel[hidden]{display:none}',
+        '#qy-original-panel{position:fixed;top:64px;right:16px;z-index:3950;width:min(360px,calc(100vw - 32px));',
+        'max-height:75vh;overflow:auto;background:#fff;color:#4a4450;border:1px solid #f1dbe6;border-radius:14px;padding:16px;',
+        'box-shadow:0 16px 40px rgba(180,140,170,.22);font:14px "Microsoft YaHei",sans-serif}',
+        '#qy-original-panel h2{font-size:16px;margin:0 0 6px}#qy-original-panel p{font-size:12px;margin:0 0 8px}',
+        '#qy-original-panel div{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #f1dbe6;padding:7px 0}',
+        '#qy-original-panel button{flex-shrink:0;cursor:pointer;border:0;border-radius:6px;background:#f7eef3;color:#8d391d;padding:6px 9px}',
+        '@media(max-width:900px){#qy-blocks-editorbar{height:auto;min-height:52px;flex-wrap:wrap;gap:5px;padding:6px 8px}',
+        '#qy-blocks-editorbar .qy-eb-tip{display:none}#qy-blocks-editorbar .qy-eb-actions{flex-wrap:wrap;margin-left:0}',
+        '#qy-blocks-library{top:95px;left:8px;width:min(260px,calc(100vw - 16px));max-height:50vh}',
+        '#qy-original-panel{top:110px;right:8px;max-height:65vh}}'
     ].join('');
 
     function ensureEditorStyle() {
@@ -71,10 +82,7 @@
     }
 
     function currentPath() {
-        var p = location.pathname || '/';
-        if (p.length > 1 && p.endsWith('/')) return p;
-        if (p.length > 1 && !p.endsWith('/')) return p + '/';
-        return '/';
+        return location.pathname || '/';
     }
 
     function api(url, options) {
@@ -157,11 +165,7 @@
 
     function renderCommands(node) {
         fetchJson('/api/content/command').then(function (data) {
-            var raw = {};
-            if (data.items && data.items.length) {
-                try { raw = JSON.parse(data.items[0].value || '{}'); } catch { raw = {}; }
-            }
-            var categories = (raw && raw.categories) || [];
+            var categories = commandGroups(data.items);
             if (!categories.length) return dataFail(node, '暂无指令数据');
             dataDone(node, categories.map(function (cat) {
                 return '<div class="qy-cmd-group"><h4>' + esc(cat.name || '') + '</h4><ul>' +
@@ -172,6 +176,33 @@
                     }).join('') + '</ul></div>';
             }).join(''));
         }).catch(function () { dataFail(node, '无法加载指令数据'); });
+    }
+
+    function commandGroups(items) {
+        var groups = new Map();
+        function add(category, command) {
+            if (typeof command?.name !== 'string' || !command.name.trim()) return;
+            var label = typeof category === 'string' && category.trim() ? category.trim() : '全部指令';
+            if (!groups.has(label)) groups.set(label, new Map());
+            groups.get(label).set(command.name, command);
+        }
+        var records = (Array.isArray(items) ? items : []).flatMap(function (row) {
+            try { return [JSON.parse(row.value)]; } catch { return []; }
+        });
+        var flat = new Set(records.filter(function (record) { return typeof record?.name === 'string'; }).map(function (record) { return record.name; }));
+        records.forEach(function (record) {
+            if (Array.isArray(record?.categories)) {
+                record.categories.forEach(function (category) {
+                    var commands = category?.commands || category?.items;
+                    if (Array.isArray(commands)) commands.forEach(function (command) {
+                        if (!flat.has(command?.name)) add(category.name, command);
+                    });
+                });
+            } else {
+                add(record?.category, record);
+            }
+        });
+        return Array.from(groups, function (entry) { return { name: entry[0], commands: Array.from(entry[1].values()) }; });
     }
 
     function renderNavData(node) {
@@ -228,26 +259,38 @@
 
     /* ---------------- 在线人数图表 ---------------- */
 
-    var chartCache = {};
+    var chartLibrary;
+
+    function chartMessage(node, message) {
+        var notice = document.createElement('div');
+        notice.className = 'qy-data-empty';
+        notice.textContent = message;
+        node.replaceWith(notice);
+    }
 
     function renderChart(node) {
         if (node.getAttribute('data-qy-chart-done') === '1') return;
         var hours = Number(node.getAttribute('data-hours')) || 2;
         node.setAttribute('data-qy-chart-done', '1');
-        if (!window.Chart) {
-            var script = document.createElement('script');
-            script.src = '/lib/chart.min.js';
-            script.onload = function () { renderChart(node); };
-            script.onerror = function () { dataFail(node, '图表库加载失败'); };
-            document.head.appendChild(script);
-            return;
+        if (!chartLibrary) {
+            chartLibrary = window.Chart ? Promise.resolve() : new Promise(function (resolve, reject) {
+                var script = document.createElement('script');
+                script.src = '/lib/chart.min.js';
+                script.onload = resolve;
+                script.onerror = reject;
+                document.head.appendChild(script);
+            });
         }
-        fetchJson('/api/history?t=' + Date.now()).then(function (rows) {
-            if (!Array.isArray(rows) || !rows.length) {
-                dataFail(node, '暂无历史记录');
-                return;
-            }
-            var list = rows.slice(-hours * 30);
+        chartLibrary.then(function () {
+            return fetch('/api/history', { cache: 'no-store' }).then(function (response) {
+                if (!response.ok) throw new Error('History request failed');
+                return response.json();
+            });
+        }).then(function (rows) {
+            if (!node.isConnected) return;
+            var cutoff = Date.now() - hours * 60 * 60 * 1000;
+            var list = rows.filter(function (row) { return Date.parse(row.time) >= cutoff; }).reverse();
+            if (!list.length) return chartMessage(node, '暂无历史记录');
             var ctx = node.getContext('2d');
             var dpr = window.devicePixelRatio || 1;
             var rect = node.getBoundingClientRect();
@@ -258,13 +301,12 @@
             var labels = list.map(function (r) { return r.time ? r.time.slice(11, 16) : ''; });
             var values = list.map(function (r) { return Number(r.online) || 0; });
             var max = Math.max(1, Math.max.apply(null, values));
-            new Chart(ctx, {
+            new window.Chart(ctx, {
                 type: 'line',
-                data: { labels: labels, datasets: [{ label: '在线人数', data: values, borderColor: '#f0789d', backgroundColor: 'rgba(248,165,194,0.15)', fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 }] },
+                data: { labels: labels, datasets: [{ label: '在线人数', data: values, borderColor: '#f0789d', backgroundColor: 'rgba(248,165,194,0.15)', fill: true, tension: 0.3, pointRadius: list.length === 1 ? 3 : 0, borderWidth: 2 }] },
                 options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, title: { display: false } }, scales: { x: { display: false }, y: { beginAtZero: true, max: max, ticks: { stepSize: Math.max(1, Math.round(max / 5)) }, grid: { display: false } } } }
             });
-            node.setAttribute('data-qy-chart-done', '1');
-        }).catch(function () { dataFail(node, '无法加载在线人数'); });
+        }).catch(function () { chartMessage(node, '无法加载在线人数'); });
     }
 
     function enhanceDataBlocks() {
@@ -295,6 +337,13 @@
             }
         });
         enhanceDataBlocks();
+        if (window.QYComments) {
+            var selector = currentPath() === '/' ? '[data-qy-comments], #tcomment' : '[data-qy-comments]';
+            document.querySelectorAll(selector).forEach(function (node) {
+                if (node.hasAttribute('data-qy-comments-init')) return;
+                window.QYComments.init({ el: node, path: node.getAttribute('data-qy-path') || currentPath() });
+            });
+        }
     }
 
     /* ---------------- 编辑器 ---------------- */
@@ -566,8 +615,9 @@
     }
 
     function markDirty() {
+        editor.dirty = true;
         var saveBtn = document.querySelector('#qy-blocks-editorbar [data-act="save"]');
-        if (saveBtn) saveBtn.textContent = '保存 *';
+        if (saveBtn) saveBtn.textContent = '发布区块 *';
     }
 
     function makeBlock(type) {
@@ -616,6 +666,7 @@
     }
 
     function handleTool(action, id, wrap) {
+        if (editor.saving) return;
         var block = editor.blocks.find(function (b) { return b.id === id; });
         if (!block) return;
         if (action === 'edit') openModal(block);
@@ -717,36 +768,17 @@
     }
 
     function startBlank() {
-        var root = document.getElementById('qy-blocks-page');
-        if (!root) {
-            var keep = ['menu-box', 'footer', 'page-loader', 'qy-scrollbar', 'musicControl', 'qy-toast', 'qy-nav-progress',
-                'qy-blocks-editorbar', 'qy-blocks-library', 'qy-blocks-empty-canvas'];
-            root = document.createElement('main');
-            root.id = 'qy-blocks-page';
-            root.className = 'qy-blocks-page';
-            Array.prototype.slice.call(document.body.children).forEach(function (node) {
-                if (node === root || node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
-                if (node.id && keep.indexOf(node.id) >= 0) return;
-                if (node.id && node.id.indexOf('qy-block') === 0) return;
-                node.style.display = 'none';
-            });
-            var footer = document.getElementById('footer');
-            if (footer && footer.parentNode) footer.parentNode.insertBefore(root, footer);
-            else document.body.appendChild(root);
-        }
         var empty = document.getElementById('qy-blocks-empty-canvas');
         if (empty) empty.remove();
-        bindCanvasDrop();
-        if (editor) editor.exists = true;
-        return root;
+        return canvas();
     }
 
     function addBlockToCanvas(type, beforeWrap) {
+        if (editor.saving) return;
         var block = makeBlock(type);
-        editor.blocks.push(block);
-        var root = canvas();
-        if (!root) root = startBlank();
+        var root = startBlank();
         if (!root) return;
+        editor.blocks.push(block);
         var wrap = createPlaceholder(block);
         if (beforeWrap && beforeWrap.parentNode === root) root.insertBefore(wrap, beforeWrap);
         else root.appendChild(wrap);
@@ -784,24 +816,48 @@
         pathEl.textContent = editor.path;
         var tip = document.createElement('span');
         tip.className = 'qy-eb-tip';
-        tip.textContent = '仅此页面生效 · 实时预览';
+        tip.textContent = '可视化区块编辑 · 保留原页面';
         var actions = document.createElement('div');
         actions.className = 'qy-eb-actions';
+
+        var libraryBtn = document.createElement('button');
+        libraryBtn.type = 'button';
+        libraryBtn.className = 'qy-ghost';
+        libraryBtn.textContent = '区块库';
+        libraryBtn.setAttribute('aria-controls', 'qy-blocks-library');
+        libraryBtn.setAttribute('aria-expanded', String(!document.getElementById('qy-blocks-library').hidden));
+        libraryBtn.addEventListener('click', function () {
+            var panel = document.getElementById('qy-blocks-library');
+            panel.hidden = !panel.hidden;
+            libraryBtn.setAttribute('aria-expanded', String(!panel.hidden));
+        });
+
+        var originalBtn = document.createElement('button');
+        originalBtn.type = 'button';
+        originalBtn.className = 'qy-ghost';
+        originalBtn.textContent = '原页面内容';
+        originalBtn.setAttribute('aria-controls', 'qy-original-panel');
+        originalBtn.setAttribute('aria-expanded', 'false');
+        originalBtn.addEventListener('click', function () {
+            var panel = document.getElementById('qy-original-panel');
+            panel.hidden = !panel.hidden;
+            originalBtn.setAttribute('aria-expanded', String(!panel.hidden));
+        });
 
         var importBtn = document.createElement('button');
         importBtn.type = 'button';
         importBtn.className = 'qy-ghost';
-        importBtn.textContent = '导入当前页面内容';
+        importBtn.textContent = '复制原文为区块';
         importBtn.addEventListener('click', importCurrent);
 
         var resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'qy-danger';
-        resetBtn.textContent = '还原为原页面';
+        resetBtn.textContent = '还原原页面';
         resetBtn.addEventListener('click', function () {
-            if (!confirm('删除此页面的模块布局，恢复原始页面？')) return;
+            if (editor.saving || !confirm('恢复所有原页面内容，并移除此页的附加区块？')) return;
             api('/api/site/layout?path=' + encodeURIComponent(editor.path), { method: 'DELETE' })
-                .then(function () { location.reload(); })
+                .then(function () { editor.dirty = false; location.reload(); })
                 .catch(function (e) { toast(e.message, true); });
         });
 
@@ -809,9 +865,11 @@
         saveBtn.type = 'button';
         saveBtn.className = 'qy-primary';
         saveBtn.dataset.act = 'save';
-        saveBtn.textContent = '保存';
+        saveBtn.textContent = '发布区块';
         saveBtn.addEventListener('click', saveLayout);
 
+        actions.appendChild(libraryBtn);
+        actions.appendChild(originalBtn);
         actions.appendChild(importBtn);
         actions.appendChild(resetBtn);
         actions.appendChild(saveBtn);
@@ -822,7 +880,45 @@
         document.body.classList.add('qy-block-editing');
     }
 
+    function renderOriginalPanel(originals) {
+        var panel = document.createElement('aside');
+        panel.id = 'qy-original-panel';
+        panel.setAttribute('aria-label', '原页面内容');
+        panel.hidden = true;
+        var title = document.createElement('h2');
+        title.textContent = '原页面内容';
+        var hint = document.createElement('p');
+        hint.textContent = originals.length ? '移除后可随时恢复，点击「发布区块」才会在官网生效。' : '此页没有可移除的原页面区段。';
+        panel.append(title, hint);
+        originals.forEach(function (section) {
+            var row = document.createElement('div');
+            var label = document.createElement('span');
+            label.textContent = section.label;
+            var button = document.createElement('button');
+            button.type = 'button';
+            var node = document.querySelector('[data-qy-original="' + section.id + '"]');
+            function update() {
+                var hidden = editor.hiddenOriginals.has(section.id);
+                if (node) node.toggleAttribute('data-qy-original-hidden', hidden);
+                button.textContent = hidden ? '恢复' : '移除';
+                button.setAttribute('aria-label', button.textContent + '：' + section.label);
+            }
+            button.addEventListener('click', function () {
+                if (editor.saving) return;
+                if (editor.hiddenOriginals.has(section.id)) editor.hiddenOriginals.delete(section.id);
+                else editor.hiddenOriginals.add(section.id);
+                update();
+                markDirty();
+            });
+            update();
+            row.append(label, button);
+            panel.appendChild(row);
+        });
+        document.body.appendChild(panel);
+    }
+
     function saveLayout() {
+        if (editor.saving) return;
         var root = canvas();
         var ordered = [];
         if (root) {
@@ -832,25 +928,30 @@
                 if (block) ordered.push(block);
             });
         }
-        editor.blocks.forEach(function (b) { if (ordered.indexOf(b) < 0) ordered.push(b); });
+        editor.saving = true;
+        if (root) root.inert = true;
         var btn = document.querySelector('#qy-blocks-editorbar [data-act="save"]');
         if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
         api('/api/site/layout', {
             method: 'PUT',
-            body: JSON.stringify({ path: editor.path, blocks: ordered })
+            body: JSON.stringify({ path: editor.path, blocks: ordered, hiddenOriginals: Array.from(editor.hiddenOriginals) })
         }).then(function () {
-            editor.exists = true;
             editor.blocks = ordered;
-            if (btn) { btn.disabled = false; btn.textContent = '保存'; }
-            toast('已保存，当前页面已更新');
+            editor.dirty = false;
+            if (btn) btn.textContent = '发布区块';
+            toast('区块已发布');
         }).catch(function (e) {
-            if (btn) { btn.disabled = false; btn.textContent = '保存 *'; }
+            if (btn) btn.textContent = '发布区块 *';
             toast(e.message, true);
+        }).finally(function () {
+            editor.saving = false;
+            if (root) root.inert = false;
+            if (btn) btn.disabled = false;
         });
     }
 
     function importCurrent() {
-        if (!confirm('从原始静态页面重新导入内容并按区块拆分？这会覆盖当前页面的区块布局。')) return;
+        if (editor.saving || !confirm('复制原页面的静态内容作为附加区块草稿？会替换编辑器里的区块，发布前不会修改官网。')) return;
         api('/api/admin/layout/import-static', {
             method: 'POST',
             body: JSON.stringify({ path: editor.path })
@@ -859,13 +960,18 @@
                 toast('原页面没有可导入内容', true);
                 return;
             }
-            location.reload();
+            startBlank().innerHTML = result.html;
+            editor.blocks = result.blocks;
+            wrapExistingBlocks();
+            enhanceContent();
+            markDirty();
         }).catch(function (error) {
             toast(error.message, true);
         });
     }
 
     function startEditor() {
+        if (editor || !canvas()?.hasAttribute('data-qy-block-editor')) return;
         api('/api/admin/session').then(function (session) {
             if (!session || !session.authenticated) {
                 console.warn('[QYBlocks] 未登录管理后台，无法编辑');
@@ -883,56 +989,51 @@
                 editor = {
                     types: results[0].types || [],
                     path: results[1].path || currentPath(),
-                    exists: Boolean(results[1].exists) && (results[1].blocks || []).length > 0,
                     blocks: (results[1].blocks || []).slice(),
+                    hiddenOriginals: new Set((results[1].hiddenOriginals || []).filter(function (id) {
+                        return (results[1].originals || []).some(function (section) { return section.id === id; });
+                    })),
+                    saving: false,
+                    dirty: false,
                     dragFrom: null,
                     dragId: null,
                     dragType: null
                 };
                 ensureEditorStyle();
-                buildEditorBar();
                 renderLibrary();
-                if (!window.__qyBlocksDocDrop) {
-                    window.__qyBlocksDocDrop = true;
-                    document.addEventListener('dragover', function (e) {
-                        if (editor && editor.dragFrom === 'library' && !canvas()) e.preventDefault();
-                    });
-                    document.addEventListener('drop', function (e) {
-                        if (!editor || editor.dragFrom !== 'library' || canvas()) return;
-                        e.preventDefault();
-                        var type = editor.dragType;
-                        editor.dragFrom = null;
-                        editor.dragType = null;
-                        if (type) addBlockToCanvas(type);
-                    });
-                }
-                if (!editor.exists) {
-                    var root = document.getElementById('content') || document.body;
+                document.getElementById('qy-blocks-library').hidden = window.matchMedia('(max-width: 900px)').matches;
+                buildEditorBar();
+                renderOriginalPanel(results[1].originals || []);
+                bindCanvasDrop();
+                if (!editor.blocks.length) {
+                    var root = canvas();
                     var empty = document.createElement('div');
                     empty.id = 'qy-blocks-empty-canvas';
-                    empty.innerHTML = '此页面还没有模块布局。可以导入现有内容拆分，或从空白开始搭建。' +
-                        '<div style="margin-top:12px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">' +
-                        '<button type="button" data-act="import">导入当前页面内容</button>' +
-                        '<button type="button" data-act="blank" style="background:#f6eef3;color:#a15a78;">从空白开始搭建</button>' +
-                        '</div>';
-                    empty.querySelector('[data-act="import"]').addEventListener('click', importCurrent);
-                    empty.querySelector('[data-act="blank"]').addEventListener('click', startBlank);
+                    empty.textContent = '从区块库点击添加，或将区块拖到这里。';
                     root.appendChild(empty);
                 } else {
                     wrapExistingBlocks();
-                    bindCanvasDrop();
                     enhanceContent();
                 }
+                canvas().scrollIntoView({ block: 'center' });
             });
         }).catch(function (error) {
             console.warn('[QYBlocks] 初始化失败：', error);
+            toast(error.message, true);
         });
     }
 
     function init() {
         removeOldEditor();
         enhanceContent();
+        startEditor();
     }
+
+    window.addEventListener('beforeunload', function (event) {
+        if (!editor || !editor.dirty) return;
+        event.preventDefault();
+        event.returnValue = '';
+    });
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
@@ -940,5 +1041,5 @@
         init();
     }
 
-    window.QYBlocks = { refresh: init };
+    window.QYBlocks = { refresh: init, commandGroups: commandGroups };
 })();

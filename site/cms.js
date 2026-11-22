@@ -385,24 +385,13 @@ function applyOverrides(html, sitePath, store, options = {}) {
   return output;
 }
 
-function editorBootstrap() {
-  return '<script data-turbo-eval="false" src="/admin-assets/inline.js"></script>';
-}
-
-function injectEditor(html) {
-  if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${editorBootstrap()}\n</body>`);
-  }
-  return html + editorBootstrap();
-}
-
 function injectClientRuntime(html) {
   const tags = [
-    '<link rel="stylesheet" href="/lib/qy-blocks.css" data-qy-global="1">',
+    '<link rel="stylesheet" href="/lib/qy-blocks.css?v=20261121-embed2" data-qy-global="1">',
     '<script src="/lib/marked.min.js" data-qy-global="1"></script>',
-    '<script src="/lib/comments-widget.js" data-qy-global="1"></script>',
+    '<script src="/lib/comments-widget.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
     '<script src="/lib/qy-widgets.js" data-qy-global="1"></script>',
-    '<script src="/lib/qy-blocks.js" data-qy-global="1"></script>',
+    '<script src="/lib/qy-blocks.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
     '<script src="/lib/qy-nav.js" data-qy-global="1"></script>'
   ].join('\n');
   let output = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tags}\n</head>`) : tags + html;
@@ -429,7 +418,7 @@ function injectSiteWidgets(html, sitePath) {
     widgets = '';
   }
   if (!widgets) return html;
-  const marker = /(\s*)<div class="comments-wrapper">/i;
+  const marker = /(\s*)<div(?: data-qy-original(?:="[a-f\d]+"|-hidden))? class="comments-wrapper">/i;
   if (marker.test(html)) return html.replace(marker, (match, space) => `${space}${widgets}${match}`);
   return html.replace(/<\/body>/i, (end) => `${widgets}\n${end}`);
 }
@@ -438,36 +427,65 @@ function stripTwikooCdn(html) {
   return html.replace(/<script\b[^>]*\bsrc=["'][^"']*twikoo[^"']*["'][^>]*>\s*<\/script>/gi, '');
 }
 
-function applyLayout(html, sitePath, blocks) {
-  if (!blocks || !blocks.length) return html;
-  const $ = cheerio.load(html);
-  const body = $('body');
-  if (!body.length) return html;
-  const GLOBAL_JS = /\/lib\/(AllComponents\.js|all\.js|qy-nav\.js|qy-widgets\.js|qy-blocks\.js|comments-widget\.js|marked\.min\.js)(\?|$)/;
-  const keepScripts = [];
-  body.find('script').each((_, el) => {
-    const $el = $(el);
-    if ($el.attr('data-qy-global') !== undefined) return;
-    const src = $el.attr('src');
-    if (src && GLOBAL_JS.test(src)) return;
-    keepScripts.push($.html(el));
+function originalSections(doc, sitePath) {
+  const protectedElements = 'nav, header, footer, #menu-box, #footer, #page-loader, [data-no-edit], [data-qy-global]';
+  const candidates = [
+    'body > section', 'body > main', 'body > article', 'body > div', '#content section', '#content article',
+    '.content-box > h2', '.content-section > div', '.video-container', '.container > #tcomment'
+  ].join(', ');
+  return doc(candidates).toArray().filter((node) => {
+    const element = doc(node);
+    return !element.closest(protectedElements).length && !element.find(protectedElements).length &&
+      Boolean(node.sourceCodeLocation?.startTag);
+  }).slice(0, 200).map((node) => {
+    const element = doc(node);
+    const heading = element.is('h2') ? element : element.find('h1, h2, h3').first();
+    const label = node.attribs.id === 'banner' ? '页面横幅' : element.is('.video-container') ? '视频播放器'
+      : node.attribs.id === 'tcomment' ? '评论区' : heading.text().trim().replace(/\s+/g, ' ').slice(0, 60);
+    return { id: itemKey(node, sitePath, '::original'), label: (element.is('h2') && label ? `标题：${label}` : label) ||
+      node.attribs.id || node.attribs.class?.split(/\s+/)[0] || node.tagName, node };
   });
-  const content = blocksStore.renderBlocks(blocks || [], { sitePath });
-  body.html(`<main id="qy-blocks-page" class="qy-blocks-page">${content}</main>`);
-  if (keepScripts.length) body.append(keepScripts.join('\n'));
-  return $.html();
 }
 
-const FORCE_STATIC_PATHS = new Set([
-  '/gallery/detail.html',
-  '/faq/', '/faq', '/faq/problem.html'
-]);
-
-function renderPage(file) {
+function listOriginalSections(file) {
   const sitePath = toSitePath(file);
   const html = applyOverrides(fs.readFileSync(file, 'utf8'), sitePath, loadStore());
-  // Preserve the original body and scripts until block publishing can do so safely.
-  return injectClientRuntime(injectSiteWidgets(stripTwikooCdn(html), sitePath));
+  const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
+  return originalSections(doc, sitePath).map(({ id, label }) => ({ id, label }));
+}
+
+function renderPage(file, { blockEditor = false } = {}) {
+  const sitePath = toSitePath(file);
+  let html = applyOverrides(fs.readFileSync(file, 'utf8'), sitePath, loadStore());
+  const hidden = new Set(blocksStore.getHiddenOriginals(sitePath));
+  if (blockEditor || hidden.size) {
+    const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
+    for (const { node, id } of originalSections(doc, sitePath).reverse()) {
+      if (!blockEditor && !hidden.has(id)) continue;
+      const offset = node.sourceCodeLocation.startTag.startOffset + node.tagName.length + 1;
+      const attr = blockEditor ? ` data-qy-original="${id}"` : ' data-qy-original-hidden';
+      html = html.slice(0, offset) + attr + html.slice(offset);
+    }
+  }
+  html = injectSiteWidgets(stripTwikooCdn(html), sitePath);
+  const blocks = blocksStore.getLayout(sitePath, { publishedOnly: !blockEditor });
+  if (blockEditor || blocks?.length) {
+    const content = blocksStore.renderBlocks(blocks, { sitePath });
+    const canvas = `<section id="qy-blocks-page" class="qy-blocks-page"${blockEditor ? ' data-qy-block-editor="1"' : ''}>${content}</section>`;
+    const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
+    const body = doc('body')[0];
+    const footer = doc('body > #footer, body > footer').first()[0];
+    const offset = footer?.sourceCodeLocation?.startOffset ?? body?.sourceCodeLocation?.endTag?.startOffset;
+    const last = doc('body').children().last()[0];
+    if (!footer && (offset === undefined || last?.sourceCodeLocation?.endOffset > offset)) {
+      // Close malformed original markup before adding an independent body child.
+      doc('body').append(canvas);
+      html = doc.html();
+    } else {
+      html = html.slice(0, offset) + canvas + html.slice(offset);
+    }
+  }
+  return injectClientRuntime(html);
 }
 
 function saveEntries(changes) {
@@ -519,6 +537,7 @@ module.exports = {
   toSitePath,
   listPages,
   listEntries,
+  listOriginalSections,
   renderPage,
   saveEntries,
   stats,

@@ -232,7 +232,7 @@ a {
 
 .layout {
     display: grid;
-    grid-template-columns: 258px 1fr;
+    grid-template-columns: 258px minmax(0, 1fr);
     min-height: calc(100vh - 58px);
     align-items: start;
 }
@@ -386,8 +386,73 @@ a {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 8px;
     flex-wrap: wrap;
+    cursor: pointer;
+    list-style: none;
+}
+
+.entry-head::-webkit-details-marker {
+    display: none;
+}
+
+.entry-head::before {
+    content: '+';
+    width: 14px;
+    color: var(--ink-soft);
+    font-weight: 700;
+}
+
+.entry[open] > .entry-head::before {
+    content: '\2212';
+}
+
+.entry-snippet {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+}
+
+.entry-body {
+    margin-top: 12px;
+}
+
+.text-workspace .editor {
+    width: 100%;
+    max-width: 1100px;
+}
+
+.text-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+}
+
+.text-toolbar select,
+.mobile-page-picker select {
+    background: #fbfafc;
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 9px 10px;
+    min-height: 38px;
+    min-width: 0;
+}
+
+.mobile-page-picker {
+    display: none;
+}
+
+.text-result {
+    margin: 12px 0;
+    color: var(--ink-soft);
+    font-size: 12px;
 }
 
 .badge {
@@ -1078,26 +1143,23 @@ a {
     border: 1px solid var(--line);
     border-radius: 10px;
     padding: 12px 16px;
-    margin-bottom: 10px;
     cursor: pointer;
     background: var(--card);
     transition: .15s;
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: 4px;
 }
 .db-row:hover {
     border-color: var(--pink);
     box-shadow: 0 4px 12px rgba(248,165,194,.12);
 }
-.db-row.active {
-    border-color: var(--pink-deep);
-    background: #fdf3f7;
-}
 .db-row-main {
     font-weight: 600;
     color: var(--ink);
     font-size: 14px;
+    overflow-wrap: anywhere;
 }
 .db-row-meta {
     font-size: 11.5px;
@@ -1109,8 +1171,123 @@ a {
     padding: 40px 20px;
 }
 
-/* 内容库表单字段稍微紧凑一点 */
-#db-form .field textarea {
-    font-family: 'Consolas', 'Courier New', monospace;
-    font-size: 13px;
+.db-dialog {
+    margin: auto;
+    width: min(660px, calc(100% - 24px));
+    max-height: calc(100dvh - 24px);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+.db-dialog::backdrop {
+    background: rgba(60, 50, 65, 0.5);
+}
+
+.db-dialog form {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    max-height: calc(100dvh - 26px);
+}
+
+.db-dialog-head,
+.db-dialog-body,
+.db-dialog-foot {
+    padding: 16px 20px;
+}
+
+.db-dialog-head h2 {
+    font-size: 17px;
+    overflow-wrap: anywhere;
+}
+
+.db-dialog-body,
+#db-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.db-dialog-body {
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-block: 1px solid var(--line);
+}
+
+.db-dialog-body textarea {
+    width: 100%;
+    resize: vertical;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fbfafc;
+    color: var(--ink);
+    padding: 10px 12px;
+    font: inherit;
+    line-height: 1.6;
+}
+
+.db-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+.db-dialog-actions .danger {
+    margin-right: auto;
+}
+
+.db-dialog-foot .form-error {
+    margin-bottom: 10px;
+}
+
+@media (max-width: 860px) {
+    .text-workspace .sidebar {
+        display: none;
+    }
+
+    .mobile-page-picker {
+        display: flex;
+        margin-bottom: 16px;
+    }
+
+    .text-workspace .editor-head {
+        flex-direction: row;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+}
+
+@media (max-width: 620px) {
+    .topbar {
+        height: auto;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding-block: 8px;
+    }
+
+    .topbar .tabs {
+        order: 1;
+        flex: 0 0 100%;
+        margin: 0;
+        overflow-x: auto;
+    }
+
+    .topbar .tab {
+        white-space: nowrap;
+    }
+
+    .topbar-actions > a {
+        display: none;
+    }
+
+    .savebar {
+        width: calc(100% - 24px);
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 8px;
+    }
 }
