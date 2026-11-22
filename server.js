@@ -555,7 +555,11 @@ function parseCookies(req) {
   for (const part of header.split(';')) {
     const index = part.indexOf('=');
     if (index < 0) continue;
-    out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+    try {
+      out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      // A malformed cookie must not prevent public pages from rendering.
+    }
   }
   return out;
 }
@@ -806,21 +810,26 @@ app.route('/api/site/layout')
     if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
     const blocks = req.body.blocks;
     const hiddenOriginals = req.body.hiddenOriginals;
-    if (hiddenOriginals !== undefined) {
-      const validIds = new Set(cms.listOriginalSections(resolveHtmlFile(sitePath)).map(({ id }) => id));
-      if (!Array.isArray(hiddenOriginals) || hiddenOriginals.length > validIds.size ||
-          new Set(hiddenOriginals).size !== hiddenOriginals.length || hiddenOriginals.some((id) => !validIds.has(id))) {
-        return res.status(400).json({ error: '原页面区段已变更，请刷新后重试' });
-      }
-    }
     const ids = new Set();
     if (!Array.isArray(blocks) || blocks.length > 200 || blocks.some((block) => {
       if (!block || typeof block.id !== 'string' || !/^[\w-]{1,80}$/.test(block.id) || ids.has(block.id) ||
-          !layoutStore.TYPES.some(({ type }) => type === block.type) || !block.props ||
+          (block.type !== 'original' && !layoutStore.TYPES.some(({ type }) => type === block.type)) || !block.props ||
+          (block.span !== undefined && (!Number.isInteger(block.span) || block.span < 1 || block.span > 12)) ||
           typeof block.props !== 'object' || Array.isArray(block.props)) return true;
       ids.add(block.id);
       return false;
     })) return res.status(400).json({ error: '区块格式无效，最多支持 200 个区块' });
+    const moved = blocks.filter((block) => block.type === 'original').map((block) => block.props.sectionId);
+    if (hiddenOriginals !== undefined || moved.length) {
+      const sections = new Map(cms.listOriginalSections(resolveHtmlFile(sitePath)).map((section) => [section.id, section]));
+      const hidden = hiddenOriginals ?? layoutStore.getHiddenOriginals(sitePath);
+      const movedIds = new Set(moved);
+      if ((hiddenOriginals !== undefined && !Array.isArray(hiddenOriginals)) || new Set(hidden).size !== hidden.length ||
+          hidden.some((id) => !sections.has(id)) || movedIds.size !== moved.length ||
+          moved.some((id) => !sections.has(id) || hidden.includes(id) || sections.get(id).ancestors.some((parent) => movedIds.has(parent)))) {
+        return res.status(400).json({ error: '原页面区段无效或重复，请刷新后重试' });
+      }
+    }
     layoutStore.renderBlocks(blocks, { sitePath });
     res.json({ ok: true, path: sitePath, blocks: layoutStore.setLayout(sitePath, blocks, { publish: true, hiddenOriginals }) });
   })
@@ -1034,13 +1043,15 @@ app.get(/^\/(?!api\/|admin\/?$|admin-assets\/).*/, (req, res, next) => {
   }
   try {
     const blockEditor = req.query.edit === '1';
-    if (blockEditor && (!adminEnabled || !auth.validateSession(getSessionToken(req)) || auth.mustChangePassword())) {
+    const canEdit = Boolean(adminEnabled && auth.validateSession(getSessionToken(req)) && !auth.mustChangePassword());
+    if (blockEditor && !canEdit) {
       res.setHeader('Cache-Control', 'private, no-store');
       return res.redirect(`/admin?editPage=${encodeURIComponent(cms.toSitePath(file))}`);
     }
-    const html = cms.renderPage(file, { blockEditor });
+    const html = cms.renderPage(file, { blockEditor, canEdit });
     res.setHeader('Content-Type', MIME['.html']);
-    res.setHeader('Cache-Control', blockEditor ? 'private, no-store' : 'no-cache');
+    res.vary('Cookie');
+    res.setHeader('Cache-Control', canEdit ? 'private, no-store' : 'no-cache');
     res.send(html);
   } catch (error) {
     next(error);

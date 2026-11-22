@@ -14,6 +14,22 @@
         '#qy-blocks-editorbar .qy-primary{background:linear-gradient(135deg,#f8a5c2,#f0789d);color:#fff;}',
         '#qy-blocks-editorbar .qy-ghost{background:#f7eef3;color:#a15a78;}',
         '#qy-blocks-editorbar .qy-danger{background:#fdecef;color:#d9536f;}',
+        '#qy-blocks-editorbar .qy-preview-actions{display:flex;align-items:center;gap:8px;margin-left:auto;}',
+        '#qy-blocks-editorbar .qy-preview-actions[hidden],#qy-blocks-editorbar .qy-eb-actions[hidden]{display:none;}',
+        'body.qy-block-preview #qy-blocks-editorbar .qy-eb-tip{display:none;}',
+        '#qy-blocks-editorbar [aria-pressed="true"]{background:#a34770;color:#fff;}',
+        '.qy-preview-shade{position:fixed;inset:0;background:#f0e4ec;z-index:3990;}',
+        'body.qy-block-preview{overflow:hidden;}',
+        'body.qy-block-preview #qy-blocks-page[data-qy-preview]{position:fixed;inset:82px 12px 14px;margin:0 auto;',
+        'z-index:3991;box-sizing:border-box;overflow:auto;border:0;background:#fff;padding:24px 20px 40px;align-content:start;}',
+        'body.qy-block-preview #qy-blocks-page[data-qy-preview="mobile"]{width:min(390px,calc(100% - 24px));padding-inline:14px;grid-template-columns:minmax(0,1fr);gap:22px;}',
+        '#qy-blocks-page[data-qy-preview="mobile"] > *{grid-column:1 / -1;}',
+        '#qy-blocks-page[data-qy-preview="desktop"] > *{grid-column:span var(--qy-span,12);}',
+        '@media(max-width:820px){#qy-blocks-page[data-qy-preview="desktop"]{grid-template-columns:repeat(12,minmax(40px,1fr));}}',
+        '#qy-blocks-page[data-qy-preview] .qy-block-edit-wrap{outline:none;}',
+        '#qy-blocks-page[data-qy-preview] .qy-block-tools,#qy-blocks-page[data-qy-preview] .qy-block-empty{display:none;}',
+        '#qy-blocks-page[data-qy-preview] .qy-block-edit-wrap:has(> .qy-block-empty){display:none;}',
+        '#qy-blocks-page[data-qy-preview] #qy-blocks-empty-canvas{background:none;border:0;}',
         '#qy-blocks-library{position:fixed;top:64px;left:16px;width:260px;max-height:calc(100vh - 84px);overflow:auto;z-index:3900;',
         'background:rgba(255,255,255,.98);border:1px solid #f1dbe6;border-radius:14px;box-shadow:0 16px 40px rgba(180,140,170,.22);',
         'padding:12px;font-family:"微软雅黑","Microsoft YaHei",sans-serif;font-size:12.5px;color:#5b5560;}',
@@ -27,15 +43,16 @@
         '#qy-blocks-library .qy-lib-hint{font-size:11.5px;color:#b3a7bb;line-height:1.6;}',
         'body.qy-block-editing{padding-top:52px;}',
         'body.qy-block-editing #qy-blocks-page{padding-top:24px;}',
-        '.qy-block-edit-wrap{position:relative;}',
-        '.qy-block-tools{position:absolute;top:8px;right:8px;z-index:300;display:flex;gap:5px;opacity:.92;transition:.15s;}',
-        '.qy-block-edit-wrap:hover>.qy-block-tools{opacity:1;}',
-        '.qy-block-tools button{border:none;border-radius:7px;padding:4px 8px;font-size:11.5px;cursor:pointer;',
+        '@media(min-width:1000px){body.qy-block-editing:not(.qy-block-preview):has(#qy-blocks-library:not([hidden])) #qy-blocks-page{margin-left:max(292px,calc((100% - 1200px)/2));margin-right:16px;}}',
+        '#qy-blocks-page[data-qy-block-editor]{border:1px dashed #e4bed3;border-radius:12px;background:#fff9fc;}',
+        '.qy-block-edit-wrap{position:relative;display:flex;flex-direction:column;gap:6px;outline:1px solid #eddae5;border-radius:8px;}',
+        '.qy-block-tools{order:-1;display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:5px;background:#faf0f6;border-radius:8px 8px 0 0;}',
+        '.qy-block-tools .qy-block-grip{cursor:grab;font-size:12px;color:#884a68;margin-inline-end:auto;}',
+        '.qy-block-tools button,.qy-block-tools select{border:none;border-radius:7px;padding:4px 8px;font-size:11.5px;cursor:pointer;',
         'background:rgba(255,255,255,.94);color:#a15a78;box-shadow:0 3px 10px rgba(160,120,150,.22);font-family:inherit;}',
         '.qy-block-tools button:hover{background:#f8a5c2;color:#fff;}',
         '.qy-block-edit-wrap.qy-block-drag{outline:2px dashed #f8a5c2;outline-offset:4px;}',
-        '.qy-block-edit-wrap.qy-drop-before::before,.qy-block-edit-wrap.qy-drop-after::after{content:"";display:block;height:4px;',
-        'border-radius:2px;background:#f0789d;margin:4px 0;}',
+        '.qy-block-edit-wrap.qy-drop-before,.qy-block-edit-wrap.qy-drop-after{outline:2px solid #f0789d;}',
         '#qy-blocks-empty-canvas{border:2px dashed #efb9d0;border-radius:16px;padding:40px;text-align:center;color:#a15a78;',
         'background:#fdf7fa;margin:20px 0;}',
         '#qy-blocks-empty-canvas button{margin-top:12px;border:none;border-radius:9px;padding:9px 18px;cursor:pointer;',
@@ -436,7 +453,6 @@
         if (tools) tools.parentNode.removeChild(tools);
         wrap.innerHTML = html || '';
         if (tools) wrap.appendChild(tools);
-        else addTools(wrap, wrap.dataset.blockId);
         enhanceContent();
     }
 
@@ -450,13 +466,14 @@
         });
     }
 
-    function makeWrap(block, html) {
+    function makeWrap(block, content) {
         var wrap = document.createElement('div');
         wrap.className = 'qy-block-edit-wrap';
         wrap.dataset.blockId = block.id;
-        wrap.draggable = true;
-        wrap.innerHTML = html || placeholderHtml(block);
-        addTools(wrap, block.id);
+        wrap.dataset.qySpan = block.span || 12;
+        if (content instanceof Element) wrap.appendChild(content);
+        else wrap.innerHTML = content || placeholderHtml(block);
+        addTools(wrap, block);
         bindDrag(wrap);
         return wrap;
     }
@@ -625,6 +642,7 @@
         return {
             id: 'b-' + Math.random().toString(16).slice(2, 10),
             type: type,
+            span: 12,
             props: JSON.parse(JSON.stringify((meta && meta.defaults) || {}))
         };
     }
@@ -634,31 +652,42 @@
         if (!root) return;
         Array.prototype.slice.call(root.children).forEach(function (blockNode) {
             if (!blockNode.dataset || !blockNode.dataset.blockId) return;
-            if (blockNode.parentNode !== root) return;
-            var wrap = document.createElement('div');
-            wrap.className = 'qy-block-edit-wrap';
-            wrap.dataset.blockId = blockNode.dataset.blockId;
-            wrap.draggable = true;
-            root.insertBefore(wrap, blockNode);
-            wrap.appendChild(blockNode);
-            addTools(wrap, blockNode.dataset.blockId);
-            bindDrag(wrap);
+            var block = editor.blocks.find(function (item) { return item.id === blockNode.dataset.blockId; });
+            if (!block) return;
+            var next = blockNode.nextSibling;
+            root.insertBefore(makeWrap(block, blockNode), next);
         });
     }
 
-    function addTools(wrap, id) {
-        for (var i = 0; i < wrap.children.length; i += 1) {
-            if (wrap.children[i].classList && wrap.children[i].classList.contains('qy-block-tools')) return;
-        }
+    function addTools(wrap, block) {
         var tools = document.createElement('div');
         tools.className = 'qy-block-tools';
-        [['edit', '编辑'], ['up', '↑'], ['down', '↓'], ['dup', '复制'], ['del', '删除']].forEach(function (pair) {
+        var grip = document.createElement('span');
+        grip.className = 'qy-block-grip';
+        grip.draggable = true;
+        grip.textContent = editor.originals.get(block.props?.sectionId)?.label || blockLabel(block.type);
+        grip.title = '拖动卡片换位';
+        tools.appendChild(grip);
+        var width = document.createElement('select');
+        width.setAttribute('aria-label', '卡片宽度');
+        for (var span = 1; span <= 12; span += 1) {
+            width.add(new Option(span === 12 ? '全宽' : span + '/12', span));
+        }
+        width.value = block.span || 12;
+        width.addEventListener('change', function () {
+            block.span = Number(width.value);
+            wrap.dataset.qySpan = width.value;
+            markDirty();
+        });
+        tools.appendChild(width);
+        (block.type === 'original' ? [['up', '↑'], ['down', '↓'], ['del', '放回原位']] :
+            [['edit', '编辑'], ['up', '↑'], ['down', '↓'], ['dup', '复制'], ['del', '删除']]).forEach(function (pair) {
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.textContent = pair[1];
             btn.addEventListener('click', function (e) {
                 e.stopPropagation();
-                handleTool(pair[0], id, wrap);
+                handleTool(pair[0], block.id, wrap);
             });
             tools.appendChild(btn);
         });
@@ -678,6 +707,7 @@
             if (next) { wrap.parentNode.insertBefore(next, wrap); markDirty(); }
         } else if (action === 'dup') {
             var clone = makeBlock(block.type);
+            clone.span = block.span;
             clone.props = JSON.parse(JSON.stringify(block.props));
             editor.blocks.splice(editor.blocks.indexOf(block) + 1, 0, clone);
             var node = createPlaceholder(clone);
@@ -685,27 +715,36 @@
             markDirty();
             previewHtml(clone).then(function (html) { fillWrap(node, html || placeholderHtml(clone)); }).catch(function () {});
         } else if (action === 'del') {
+            if (block.type === 'original') restoreOriginal(block);
             editor.blocks = editor.blocks.filter(function (b) { return b.id !== id; });
+            if (block.type === 'original') editor.updateOriginalPanel();
             wrap.remove();
             markDirty();
-            toast('已删除，记得点“保存”');
+            toast(block.type === 'original' ? '已放回原位，发布后生效' : '已删除，发布后生效');
         }
     }
 
     function bindDrag(wrap) {
-        wrap.addEventListener('dragstart', function (e) {
+        wrap.querySelector('.qy-block-grip').addEventListener('dragstart', function (e) {
             editor.dragFrom = 'canvas';
             editor.dragId = wrap.dataset.blockId;
             try { e.dataTransfer.setData('text/plain', wrap.dataset.blockId); } catch (err) {}
             e.dataTransfer.effectAllowed = 'move';
             wrap.classList.add('qy-block-drag');
         });
-        wrap.addEventListener('dragend', function () { wrap.classList.remove('qy-block-drag'); });
+        wrap.addEventListener('dragend', function () {
+            wrap.classList.remove('qy-block-drag');
+            editor.dragFrom = null;
+        });
+        function insertBeforePointer(e) {
+            var rect = wrap.getBoundingClientRect();
+            return window.matchMedia('(max-width: 700px)').matches || Number(wrap.dataset.qySpan) === 12
+                ? e.clientY < rect.top + rect.height / 2 : e.clientX < rect.left + rect.width / 2;
+        }
         wrap.addEventListener('dragover', function (e) {
             if (editor.dragFrom !== 'canvas') return;
             e.preventDefault();
-            var rect = wrap.getBoundingClientRect();
-            var before = (e.clientY - rect.top) < rect.height / 2;
+            var before = insertBeforePointer(e);
             wrap.classList.toggle('qy-drop-before', before);
             wrap.classList.toggle('qy-drop-after', !before);
         });
@@ -717,9 +756,7 @@
             wrap.classList.remove('qy-drop-before', 'qy-drop-after');
             var dragging = document.querySelector('.qy-block-drag');
             if (!dragging || dragging === wrap) return;
-            var rect = wrap.getBoundingClientRect();
-            var before = (e.clientY - rect.top) < rect.height / 2;
-            wrap.parentNode.insertBefore(dragging, before ? wrap : wrap.nextSibling);
+            wrap.parentNode.insertBefore(dragging, insertBeforePointer(e) ? wrap : wrap.nextSibling);
             markDirty();
         });
     }
@@ -867,20 +904,116 @@
         saveBtn.dataset.act = 'save';
         saveBtn.textContent = '发布区块';
         saveBtn.addEventListener('click', saveLayout);
+        var preview = document.createElement('button');
+        preview.type = 'button';
+        preview.className = 'qy-ghost';
+        preview.textContent = '布局预览';
+        var exit = document.createElement('button');
+        exit.type = 'button';
+        exit.className = 'qy-ghost';
+        exit.textContent = '退出编辑';
+        exit.addEventListener('click', function () {
+            if (editor.saving || (editor.dirty && !confirm('放弃未发布的修改？'))) return;
+            editor.dirty = false;
+            var url = new URL(location.href);
+            url.searchParams.delete('edit');
+            location.assign(url);
+        });
 
         actions.appendChild(libraryBtn);
         actions.appendChild(originalBtn);
         actions.appendChild(importBtn);
         actions.appendChild(resetBtn);
+        actions.appendChild(preview);
         actions.appendChild(saveBtn);
+        actions.appendChild(exit);
         bar.appendChild(pathEl);
         bar.appendChild(tip);
         bar.appendChild(actions);
+        bindLayoutPreview(bar, actions, preview);
         document.body.appendChild(bar);
         document.body.classList.add('qy-block-editing');
     }
 
-    function renderOriginalPanel(originals) {
+    function bindLayoutPreview(bar, actions, opener) {
+        var root = canvas();
+        var controls = document.createElement('div');
+        controls.className = 'qy-preview-actions';
+        controls.hidden = true;
+        var shade = document.createElement('div');
+        shade.className = 'qy-preview-shade';
+        var locked = [];
+        var devices = [['desktop', '桌面'], ['mobile', '手机']].map(function (device) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'qy-ghost';
+            button.textContent = device[1];
+            button.addEventListener('click', function () { setDevice(device[0]); });
+            controls.appendChild(button);
+            return button;
+        });
+        function setDevice(device) {
+            root.dataset.qyPreview = device;
+            devices[0].setAttribute('aria-pressed', String(device === 'desktop'));
+            devices[1].setAttribute('aria-pressed', String(device === 'mobile'));
+        }
+        function closePreview() {
+            if (controls.hidden) return;
+            delete root.dataset.qyPreview;
+            document.body.classList.remove('qy-block-preview');
+            shade.remove();
+            locked.forEach(function (node) { node.inert = false; });
+            locked = [];
+            controls.hidden = true;
+            actions.hidden = false;
+            opener.focus();
+        }
+        var back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'qy-primary';
+        back.textContent = '返回编辑';
+        back.addEventListener('click', closePreview);
+        controls.appendChild(back);
+        bar.appendChild(controls);
+        opener.addEventListener('click', function () {
+            if (editor.saving) return;
+            locked = Array.from(document.body.children).filter(function (node) {
+                return node !== bar && node !== root && !node.inert;
+            }).concat(Array.from(root.children).filter(function (node) { return !node.inert; }));
+            locked.forEach(function (node) { node.inert = true; });
+            document.body.appendChild(shade);
+            document.body.classList.add('qy-block-preview');
+            actions.hidden = true;
+            controls.hidden = false;
+            setDevice(window.matchMedia('(max-width: 700px)').matches ? 'mobile' : 'desktop');
+            devices[root.dataset.qyPreview === 'desktop' ? 0 : 1].focus();
+        });
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && !controls.hidden) {
+                event.preventDefault();
+                closePreview();
+            }
+        });
+    }
+
+    function moveOriginal(block, card) {
+        var section = editor.originals.get(block.props.sectionId);
+        if (!section?.node || section.anchor) return;
+        section.anchor = document.createComment('qy-original');
+        section.node.before(section.anchor);
+        section.node.removeAttribute('data-qy-original-hidden');
+        card.appendChild(section.node);
+    }
+
+    function restoreOriginal(block) {
+        var section = editor.originals.get(block.props.sectionId);
+        if (!section?.anchor) return;
+        section.anchor.replaceWith(section.node);
+        section.anchor = null;
+    }
+
+    function renderOriginalPanel() {
+        var originals = Array.from(editor.originals.values());
         var panel = document.createElement('aside');
         panel.id = 'qy-original-panel';
         panel.setAttribute('aria-label', '原页面内容');
@@ -888,18 +1021,28 @@
         var title = document.createElement('h2');
         title.textContent = '原页面内容';
         var hint = document.createElement('p');
-        hint.textContent = originals.length ? '移除后可随时恢复，点击「发布区块」才会在官网生效。' : '此页没有可移除的原页面区段。';
+        hint.textContent = originals.length ? '可把原区段加入布局，或隐藏后再恢复。发布后才会在官网生效。' : '此页没有可编辑的原页面区段。';
         panel.append(title, hint);
+        var updates = [];
         originals.forEach(function (section) {
             var row = document.createElement('div');
             var label = document.createElement('span');
             label.textContent = section.label;
             var button = document.createElement('button');
             button.type = 'button';
-            var node = document.querySelector('[data-qy-original="' + section.id + '"]');
+            var add = document.createElement('button');
+            add.type = 'button';
+            add.textContent = '加入布局';
+            add.setAttribute('aria-label', '加入布局：' + section.label);
             function update() {
                 var hidden = editor.hiddenOriginals.has(section.id);
-                if (node) node.toggleAttribute('data-qy-original-hidden', hidden);
+                if (section.node) section.node.toggleAttribute('data-qy-original-hidden', hidden);
+                var inLayout = Boolean(section.anchor);
+                add.disabled = !section.node || inLayout || originals.some(function (other) {
+                    return other.anchor && (section.ancestors.includes(other.id) || other.ancestors.includes(section.id));
+                });
+                add.textContent = inLayout ? '已加入' : '加入布局';
+                button.disabled = !section.node || inLayout;
                 button.textContent = hidden ? '恢复' : '移除';
                 button.setAttribute('aria-label', button.textContent + '：' + section.label);
             }
@@ -910,10 +1053,25 @@
                 update();
                 markDirty();
             });
-            update();
-            row.append(label, button);
+            add.addEventListener('click', function () {
+                if (editor.saving) return;
+                var block = makeBlock('original');
+                block.props.sectionId = section.id;
+                editor.hiddenOriginals.delete(section.id);
+                editor.blocks.push(block);
+                var card = document.createElement('div');
+                card.className = 'qy-original-card';
+                moveOriginal(block, card);
+                startBlank().appendChild(makeWrap(block, card));
+                editor.updateOriginalPanel();
+                markDirty();
+            });
+            updates.push(update);
+            row.append(label, add, button);
             panel.appendChild(row);
         });
+        editor.updateOriginalPanel = function () { updates.forEach(function (update) { update(); }); };
+        editor.updateOriginalPanel();
         document.body.appendChild(panel);
     }
 
@@ -960,8 +1118,10 @@
                 toast('原页面没有可导入内容', true);
                 return;
             }
+            editor.blocks.filter(function (block) { return block.type === 'original'; }).forEach(restoreOriginal);
             startBlank().innerHTML = result.html;
             editor.blocks = result.blocks;
+            editor.updateOriginalPanel();
             wrapExistingBlocks();
             enhanceContent();
             markDirty();
@@ -990,6 +1150,10 @@
                     types: results[0].types || [],
                     path: results[1].path || currentPath(),
                     blocks: (results[1].blocks || []).slice(),
+                    originals: new Map((results[1].originals || []).map(function (section) {
+                        section.node = document.querySelector('[data-qy-original="' + section.id + '"]');
+                        return [section.id, section];
+                    })),
                     hiddenOriginals: new Set((results[1].hiddenOriginals || []).filter(function (id) {
                         return (results[1].originals || []).some(function (section) { return section.id === id; });
                     })),
@@ -1003,7 +1167,12 @@
                 renderLibrary();
                 document.getElementById('qy-blocks-library').hidden = window.matchMedia('(max-width: 900px)').matches;
                 buildEditorBar();
-                renderOriginalPanel(results[1].originals || []);
+                editor.blocks.forEach(function (block) {
+                    if (block.type !== 'original') return;
+                    var card = canvas().querySelector('[data-block-id="' + block.id + '"]');
+                    if (card) moveOriginal(block, card);
+                });
+                renderOriginalPanel();
                 bindCanvasDrop();
                 if (!editor.blocks.length) {
                     var root = canvas();

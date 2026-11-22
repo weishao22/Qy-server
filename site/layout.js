@@ -287,11 +287,16 @@ function blank() {
   return { version: 1, pages: {}, published: {}, hiddenOriginals: {} };
 }
 
+function blockSpan(span) {
+  return Number.isInteger(span) && span >= 1 && span <= 12 ? span : 12;
+}
+
 function normalizeBlock(block) {
   const meta = TYPE_MAP.get(block && block.type);
   return {
     id: String((block && block.id) || `b-${crypto.randomBytes(4).toString('hex')}`),
     type: String((block && block.type) || 'text'),
+    span: blockSpan(block?.span),
     props: Object.assign({}, meta ? meta.defaults : {}, (block && block.props && typeof block.props === 'object') ? block.props : {})
   };
 }
@@ -593,11 +598,17 @@ function emptyPlaceholder(label, type) {
 
 function renderBlocks(blocks, ctx) {
   return (Array.isArray(blocks) ? blocks : []).map((block) => {
+    const attrs = `data-block-id="${esc(block.id)}" data-block-type="${esc(block.type)}" data-qy-span="${blockSpan(block.span)}"`;
+    if (block.type === 'original') {
+      const original = ctx.originals?.get(block.props?.sectionId);
+      if (!original && !ctx.blockEditor) return '';
+      return `<div class="qy-original-card" ${attrs}>${original || ''}</div>`;
+    }
     const meta = TYPE_MAP.get(block.type);
     if (!meta) return '';
     let inner = bodyHtml(block.type, block.props, ctx);
     if (!inner) inner = emptyPlaceholder(meta.label, block.type);
-    return inner.replace(/^<section class="qy-block/, `<section data-block-id="${esc(block.id)}" data-block-type="${esc(block.type)}" data-block-label="${esc(meta.label)}" class="qy-block`);
+    return inner.replace(/^<section /, `<section ${attrs} data-block-label="${esc(meta.label)}" `);
   }).join('');
 }
 

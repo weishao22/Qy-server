@@ -387,11 +387,11 @@ function applyOverrides(html, sitePath, store, options = {}) {
 
 function injectClientRuntime(html) {
   const tags = [
-    '<link rel="stylesheet" href="/lib/qy-blocks.css?v=20261121-embed2" data-qy-global="1">',
+    '<link rel="stylesheet" href="/lib/qy-blocks.css?v=20261122-card-layout" data-qy-global="1">',
     '<script src="/lib/marked.min.js" data-qy-global="1"></script>',
     '<script src="/lib/comments-widget.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
     '<script src="/lib/qy-widgets.js" data-qy-global="1"></script>',
-    '<script src="/lib/qy-blocks.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
+    '<script src="/lib/qy-blocks.js?v=20261122-layout-preview" data-qy-global="1"></script>',
     '<script src="/lib/qy-nav.js" data-qy-global="1"></script>'
   ].join('\n');
   let output = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tags}\n</head>`) : tags + html;
@@ -428,7 +428,7 @@ function stripTwikooCdn(html) {
 }
 
 function originalSections(doc, sitePath) {
-  const protectedElements = 'nav, header, footer, #menu-box, #footer, #page-loader, [data-no-edit], [data-qy-global]';
+  const protectedElements = 'nav, header, footer, #menu-box, #footer, #page-loader, #popupOverlay, [data-no-edit], [data-qy-global]';
   const candidates = [
     'body > section', 'body > main', 'body > article', 'body > div', '#content section', '#content article',
     '.content-box > h2', '.content-section > div', '.video-container', '.container > #tcomment'
@@ -451,35 +451,50 @@ function listOriginalSections(file) {
   const sitePath = toSitePath(file);
   const html = applyOverrides(fs.readFileSync(file, 'utf8'), sitePath, loadStore());
   const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
-  return originalSections(doc, sitePath).map(({ id, label }) => ({ id, label }));
+  const sections = originalSections(doc, sitePath);
+  const ids = new Map(sections.map(({ node, id }) => [node, id]));
+  return sections.map(({ node, id, label }) => ({ id, label, ancestors: doc(node).parents().toArray().map((parent) => ids.get(parent)).filter(Boolean) }));
 }
 
-function renderPage(file, { blockEditor = false } = {}) {
+function renderPage(file, { blockEditor = false, canEdit = false } = {}) {
   const sitePath = toSitePath(file);
   let html = applyOverrides(fs.readFileSync(file, 'utf8'), sitePath, loadStore());
+  const blocks = blocksStore.getLayout(sitePath, { publishedOnly: !blockEditor });
+  const moved = new Set((blocks || []).filter((block) => block.type === 'original').map((block) => block.props.sectionId));
   const hidden = new Set(blocksStore.getHiddenOriginals(sitePath));
-  if (blockEditor || hidden.size) {
+  if (blockEditor || (blocks && hidden.size) || moved.size) {
     const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
     for (const { node, id } of originalSections(doc, sitePath).reverse()) {
-      if (!blockEditor && !hidden.has(id)) continue;
+      if (!blockEditor && !moved.has(id) && !hidden.has(id)) continue;
       const offset = node.sourceCodeLocation.startTag.startOffset + node.tagName.length + 1;
-      const attr = blockEditor ? ` data-qy-original="${id}"` : ' data-qy-original-hidden';
+      const attr = blockEditor || moved.has(id) ? ` data-qy-original="${id}"` : ' data-qy-original-hidden';
       html = html.slice(0, offset) + attr + html.slice(offset);
     }
   }
   html = injectSiteWidgets(stripTwikooCdn(html), sitePath);
-  const blocks = blocksStore.getLayout(sitePath, { publishedOnly: !blockEditor });
-  if (blockEditor || blocks?.length) {
-    const content = blocksStore.renderBlocks(blocks, { sitePath });
-    const canvas = `<section id="qy-blocks-page" class="qy-blocks-page"${blockEditor ? ' data-qy-block-editor="1"' : ''}>${content}</section>`;
+  if (blockEditor || blocks?.length || canEdit) {
     const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
+    const originals = new Map();
+    if (!blockEditor && moved.size) {
+      doc('[data-qy-original]').each((_i, node) => {
+        const element = doc(node);
+        const id = element.attr('data-qy-original');
+        if (!moved.has(id)) return;
+        originals.set(id, doc.html(element.removeAttr('data-qy-original')));
+        element.remove();
+      });
+    }
+    const content = blocksStore.renderBlocks(blocks, { sitePath, originals, blockEditor });
+    let canvas = blockEditor || content ? `<section id="qy-blocks-page" class="qy-blocks-page"${blockEditor ? ' data-qy-block-editor="1"' : ''}>${content}</section>` : '';
+    if (canEdit && !blockEditor) canvas += '<a class="qy-edit-layout-link" href="?edit=1" data-no-spa>编辑布局</a>';
     const body = doc('body')[0];
     const footer = doc('body > #footer, body > footer').first()[0];
     const offset = footer?.sourceCodeLocation?.startOffset ?? body?.sourceCodeLocation?.endTag?.startOffset;
     const last = doc('body').children().last()[0];
-    if (!footer && (offset === undefined || last?.sourceCodeLocation?.endOffset > offset)) {
+    if (originals.size || (!footer && (offset === undefined || last?.sourceCodeLocation?.endOffset > offset))) {
       // Close malformed original markup before adding an independent body child.
-      doc('body').append(canvas);
+      if (footer) doc(footer).before(canvas);
+      else doc('body').append(canvas);
       html = doc.html();
     } else {
       html = html.slice(0, offset) + canvas + html.slice(offset);
