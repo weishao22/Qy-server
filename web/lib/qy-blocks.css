@@ -1,4 +1,18 @@
 /* QYServer 区块（Block）系统样式 */
+#qy-editor-loading {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483003;
+    display: grid;
+    place-content: center;
+    gap: 12px;
+    color: #813a62;
+    background: #fff8fc;
+    text-align: center;
+}
+.qy-editor-loading body { overflow: hidden; }
+.qy-editor-loading body > :not(#qy-editor-loading) { visibility: hidden; }
+
 .qy-blocks-page {
     max-width: 1200px;
     margin: 0 auto;

@@ -385,14 +385,15 @@ function applyOverrides(html, sitePath, store, options = {}) {
   return output;
 }
 
-function injectClientRuntime(html) {
+function injectClientRuntime(html, blockEditor) {
   const tags = [
-    '<link rel="stylesheet" href="/lib/qy-blocks.css?v=20261122-card-layout" data-qy-global="1">',
+    blockEditor ? '<script>document.documentElement.classList.add("qy-editor-loading")</script>' : '',
+    '<link rel="stylesheet" href="/lib/qy-blocks.css?v=20261122-drop-frame" data-qy-global="1">',
     '<script src="/lib/marked.min.js" data-qy-global="1"></script>',
     '<script src="/lib/comments-widget.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
     '<script src="/lib/qy-widgets.js" data-qy-global="1"></script>',
-    '<script src="/lib/qy-blocks.js?v=20261122-layout-preview" data-qy-global="1"></script>',
-    '<script src="/lib/qy-nav.js" data-qy-global="1"></script>'
+    '<script src="/lib/qy-blocks.js?v=20261122-drop-frame" data-qy-global="1"></script>',
+    '<script src="/lib/qy-nav.js?v=20261122-loading" data-qy-global="1"></script>'
   ].join('\n');
   let output = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tags}\n</head>`) : tags + html;
   const fallback = [
@@ -500,7 +501,9 @@ function renderPage(file, { blockEditor = false, canEdit = false } = {}) {
       html = html.slice(0, offset) + canvas + html.slice(offset);
     }
   }
-  return injectClientRuntime(html);
+  if (blockEditor) html = html.replace(/<body\b[^>]*>/i, (body) => body +
+    '<div id="qy-editor-loading" role="status"><p>正在加载页面布局…</p><button type="button" hidden>重新加载</button></div>');
+  return injectClientRuntime(html, blockEditor);
 }
 
 function saveEntries(changes) {

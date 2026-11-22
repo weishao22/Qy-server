@@ -545,6 +545,7 @@ app.get('/api/site/layout', requireAuth, (req, res) => {
   const blocks = layoutStore.getLayout(sitePath);
   res.setHeader('Cache-Control', 'no-cache');
   res.json({ path: sitePath, exists: blocks !== null, blocks: blocks || [],
+    ...(req.query.editor === '1' ? { html: layoutStore.renderBlocks(blocks, { sitePath, blockEditor: true }) } : {}),
     originals: cms.listOriginalSections(resolveHtmlFile(sitePath)), hiddenOriginals: layoutStore.getHiddenOriginals(sitePath) });
 });
 

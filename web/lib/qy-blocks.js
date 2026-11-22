@@ -47,12 +47,17 @@
         '#qy-blocks-page[data-qy-block-editor]{border:1px dashed #e4bed3;border-radius:12px;background:#fff9fc;}',
         '.qy-block-edit-wrap{position:relative;display:flex;flex-direction:column;gap:6px;outline:1px solid #eddae5;border-radius:8px;}',
         '.qy-block-tools{order:-1;display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:5px;background:#faf0f6;border-radius:8px 8px 0 0;}',
-        '.qy-block-tools .qy-block-grip{cursor:grab;font-size:12px;color:#884a68;margin-inline-end:auto;}',
+        '.qy-block-tools .qy-block-grip{cursor:grab;font-size:12px;color:#884a68;flex:1 1 auto;padding:6px 8px;user-select:none;}',
+        '.qy-block-tools .qy-block-grip::before{content:"\\2630";margin-inline-end:6px;}',
         '.qy-block-tools button,.qy-block-tools select{border:none;border-radius:7px;padding:4px 8px;font-size:11.5px;cursor:pointer;',
         'background:rgba(255,255,255,.94);color:#a15a78;box-shadow:0 3px 10px rgba(160,120,150,.22);font-family:inherit;}',
         '.qy-block-tools button:hover{background:#f8a5c2;color:#fff;}',
         '.qy-block-edit-wrap.qy-block-drag{outline:2px dashed #f8a5c2;outline-offset:4px;}',
-        '.qy-block-edit-wrap.qy-drop-before,.qy-block-edit-wrap.qy-drop-after{outline:2px solid #f0789d;}',
+        '.qy-block-edit-wrap.qy-block-drag{opacity:.45;}',
+        '.qy-drag-active #qy-blocks-page iframe,.qy-drag-active #qy-blocks-page video{pointer-events:none;}',
+        '.qy-drop-frame{position:fixed;z-index:3901;pointer-events:none;box-sizing:border-box;border:2px solid #b45c8b;',
+        'border-radius:10px;background:rgba(244,153,199,.24);display:grid;place-items:center;color:#743454;font-size:13px;font-weight:700;}',
+        '.qy-drop-frame[hidden]{display:none;}',
         '#qy-blocks-empty-canvas{border:2px dashed #efb9d0;border-radius:16px;padding:40px;text-align:center;color:#a15a78;',
         'background:#fdf7fa;margin:20px 0;}',
         '#qy-blocks-empty-canvas button{margin-top:12px;border:none;border-radius:9px;padding:9px 18px;cursor:pointer;',
@@ -726,38 +731,7 @@
 
     function bindDrag(wrap) {
         wrap.querySelector('.qy-block-grip').addEventListener('dragstart', function (e) {
-            editor.dragFrom = 'canvas';
-            editor.dragId = wrap.dataset.blockId;
-            try { e.dataTransfer.setData('text/plain', wrap.dataset.blockId); } catch (err) {}
-            e.dataTransfer.effectAllowed = 'move';
-            wrap.classList.add('qy-block-drag');
-        });
-        wrap.addEventListener('dragend', function () {
-            wrap.classList.remove('qy-block-drag');
-            editor.dragFrom = null;
-        });
-        function insertBeforePointer(e) {
-            var rect = wrap.getBoundingClientRect();
-            return window.matchMedia('(max-width: 700px)').matches || Number(wrap.dataset.qySpan) === 12
-                ? e.clientY < rect.top + rect.height / 2 : e.clientX < rect.left + rect.width / 2;
-        }
-        wrap.addEventListener('dragover', function (e) {
-            if (editor.dragFrom !== 'canvas') return;
-            e.preventDefault();
-            var before = insertBeforePointer(e);
-            wrap.classList.toggle('qy-drop-before', before);
-            wrap.classList.toggle('qy-drop-after', !before);
-        });
-        wrap.addEventListener('dragleave', function () {
-            wrap.classList.remove('qy-drop-before', 'qy-drop-after');
-        });
-        wrap.addEventListener('drop', function (e) {
-            e.preventDefault();
-            wrap.classList.remove('qy-drop-before', 'qy-drop-after');
-            var dragging = document.querySelector('.qy-block-drag');
-            if (!dragging || dragging === wrap) return;
-            wrap.parentNode.insertBefore(dragging, insertBeforePointer(e) ? wrap : wrap.nextSibling);
-            markDirty();
+            startDrag(e, wrap);
         });
     }
 
@@ -792,10 +766,7 @@
                 item.innerHTML = '<i class="fas fa-cube"></i><span>' + esc(type.label) + '</span>';
                 item.addEventListener('click', function () { addBlockToCanvas(type.type); });
                 item.addEventListener('dragstart', function (e) {
-                    editor.dragFrom = 'library';
-                    editor.dragType = type.type;
-                    try { e.dataTransfer.setData('text/plain', type.type); } catch (err) {}
-                    e.dataTransfer.effectAllowed = 'copy';
+                    startDrag(e, null, type.type);
                 });
                 group.appendChild(item);
             });
@@ -827,20 +798,113 @@
         });
     }
 
+    function startDrag(event, source, type) {
+        if (editor.saving) { event.preventDefault(); return; }
+        event.dataTransfer.setData('text/plain', source ? source.dataset.blockId : type);
+        event.dataTransfer.effectAllowed = source ? 'move' : 'copy';
+        editor.drag = { source: source, type: type, span: Number(source?.dataset.qySpan) || 12 };
+        if (source) source.classList.add('qy-block-drag');
+        document.body.classList.add('qy-drag-active');
+    }
+
     function bindCanvasDrop() {
         var root = canvas();
-        if (!root) return;
-        root.addEventListener('dragover', function (e) {
-            if (editor.dragFrom === 'library') e.preventDefault();
+        var frame = document.createElement('div');
+        frame.className = 'qy-drop-frame';
+        frame.hidden = true;
+        frame.setAttribute('aria-hidden', 'true');
+        var grid = document.createElement('div');
+        grid.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;display:grid;';
+        document.body.append(frame, grid);
+        function clearDrag() {
+            editor.drag?.source?.classList.remove('qy-block-drag');
+            editor.drag = null;
+            frame.hidden = true;
+            grid.replaceChildren();
+            document.body.classList.remove('qy-drag-active');
+        }
+        function placement(event, cards, mobile) {
+            var y = event.clientY;
+            for (var i = 0; i < cards.length; i += 1) {
+                var rect = cards[i].rect;
+                if (y < rect.top) return i;
+                if (mobile || Number(cards[i].node.dataset.qySpan) === 12) {
+                    if (y < rect.top + rect.height / 2) return i;
+                } else {
+                    var end = i + 1;
+                    var bottom = rect.bottom;
+                    while (end < cards.length && Math.abs(cards[end].rect.top - rect.top) < 1) {
+                        bottom = Math.max(bottom, cards[end].rect.bottom);
+                        end += 1;
+                    }
+                    if (y <= bottom) {
+                        while (i < end && event.clientX >= cards[i].rect.left + cards[i].rect.width / 2) i += 1;
+                        return i;
+                    }
+                    i = end - 1;
+                }
+            }
+            return cards.length;
+        }
+        function locate(event) {
+            var mobile = window.matchMedia('(max-width: 700px)').matches;
+            var cards = Array.from(root.querySelectorAll(':scope > .qy-block-edit-wrap')).filter(function (node) {
+                return node !== editor.drag.source;
+            }).map(function (node) { return { node: node, rect: node.getBoundingClientRect() }; });
+            var index = placement(event, cards, mobile);
+            return { cards: cards, index: index, mobile: mobile };
+        }
+        root.addEventListener('dragover', function (event) {
+            var drag = editor.drag;
+            if (!drag || editor.saving) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = drag.source ? 'move' : 'copy';
+            var target = locate(event);
+            var style = getComputedStyle(root);
+            var left = parseFloat(style.paddingLeft);
+            var top = parseFloat(style.paddingTop);
+            grid.style.width = (root.clientWidth - left - parseFloat(style.paddingRight)) + 'px';
+            grid.style.gridTemplateColumns = style.gridTemplateColumns;
+            grid.style.gap = style.gap;
+            function cell(span, height) {
+                var node = document.createElement('div');
+                node.style.gridColumn = 'span ' + (target.mobile ? 12 : span);
+                node.style.height = height + 'px';
+                return node;
+            }
+            var cells = target.cards.map(function (card) { return cell(card.node.dataset.qySpan, card.rect.height); });
+            var slot = cell(drag.span, drag.source?.getBoundingClientRect().height || 96);
+            cells.splice(target.index, 0, slot);
+            // Measure the proposed grid without moving live cards under the pointer.
+            grid.replaceChildren.apply(grid, cells);
+            var bounds = root.getBoundingClientRect();
+            var box = slot.getBoundingClientRect();
+            var previous = slot.previousElementSibling;
+            var wraps = !target.mobile && previous && box.top > previous.getBoundingClientRect().top;
+            frame.style.left = (bounds.left + root.clientLeft + left + box.left) + 'px';
+            frame.style.top = (bounds.top + root.clientTop + top + box.top) + 'px';
+            frame.style.width = box.width + 'px';
+            frame.style.height = box.height + 'px';
+            frame.textContent = (target.mobile ? '全宽' : drag.span + '/12 列') + ' · ' + Math.round(box.width) + ' px' + (wraps ? ' · 下一行' : '');
+            frame.hidden = false;
         });
-        root.addEventListener('drop', function (e) {
-            if (editor.dragFrom !== 'library' || !editor.dragType) return;
-            e.preventDefault();
-            var target = e.target.closest ? e.target.closest('.qy-block-edit-wrap') : null;
-            addBlockToCanvas(editor.dragType, target);
-            editor.dragFrom = null;
-            editor.dragType = null;
+        root.addEventListener('dragleave', function (event) {
+            if (!root.contains(event.relatedTarget)) frame.hidden = true;
         });
+        root.addEventListener('drop', function (event) {
+            var drag = editor.drag;
+            if (!drag || editor.saving) return;
+            event.preventDefault();
+            var target = locate(event);
+            var before = target.cards[target.index]?.node || null;
+            if (!drag.source) addBlockToCanvas(drag.type, before);
+            else if (drag.source.nextElementSibling !== before) {
+                root.insertBefore(drag.source, before);
+                markDirty();
+            }
+            clearDrag();
+        });
+        document.addEventListener('dragend', clearDrag);
     }
 
     function buildEditorBar() {
@@ -1021,7 +1085,7 @@
         var title = document.createElement('h2');
         title.textContent = '原页面内容';
         var hint = document.createElement('p');
-        hint.textContent = originals.length ? '可把原区段加入布局，或隐藏后再恢复。发布后才会在官网生效。' : '此页没有可编辑的原页面区段。';
+        hint.textContent = originals.length ? '可把原区段加入布局，或移除后再恢复。已加入的区段被移除时也会从布局中取出。发布后生效。' : '此页没有可编辑的原页面区段。';
         panel.append(title, hint);
         var updates = [];
         originals.forEach(function (section) {
@@ -1042,15 +1106,25 @@
                     return other.anchor && (section.ancestors.includes(other.id) || other.ancestors.includes(section.id));
                 });
                 add.textContent = inLayout ? '已加入' : '加入布局';
-                button.disabled = !section.node || inLayout;
+                button.disabled = !section.node;
                 button.textContent = hidden ? '恢复' : '移除';
                 button.setAttribute('aria-label', button.textContent + '：' + section.label);
             }
             button.addEventListener('click', function () {
                 if (editor.saving) return;
                 if (editor.hiddenOriginals.has(section.id)) editor.hiddenOriginals.delete(section.id);
-                else editor.hiddenOriginals.add(section.id);
-                update();
+                else {
+                    var block = editor.blocks.find(function (item) {
+                        return item.type === 'original' && item.props.sectionId === section.id;
+                    });
+                    if (block) {
+                        restoreOriginal(block);
+                        editor.blocks = editor.blocks.filter(function (item) { return item !== block; });
+                        canvas().querySelector('.qy-block-edit-wrap[data-block-id="' + block.id + '"]')?.remove();
+                    }
+                    editor.hiddenOriginals.add(section.id);
+                }
+                editor.updateOriginalPanel();
                 markDirty();
             });
             add.addEventListener('click', function () {
@@ -1130,16 +1204,16 @@
         });
     }
 
+    var editorLoading = false;
+
     function startEditor() {
-        if (editor || !canvas()?.hasAttribute('data-qy-block-editor')) return;
-        api('/api/admin/session').then(function (session) {
-            if (!session || !session.authenticated) {
-                console.warn('[QYBlocks] 未登录管理后台，无法编辑');
-                return;
-            }
-            return Promise.all([
-                api('/api/admin/block-types'),
-                api('/api/site/layout?path=' + encodeURIComponent(currentPath()))
+        if (editor || editorLoading || !canvas()?.hasAttribute('data-qy-block-editor')) return;
+        editorLoading = true;
+        var loading = document.getElementById('qy-editor-loading');
+        var signal = AbortSignal.timeout(20000);
+        Promise.all([
+                api('/api/admin/block-types', { signal: signal }),
+                api('/api/site/layout?editor=1&path=' + encodeURIComponent(currentPath()), { signal: signal })
             ]).then(function (results) {
                 try {
                     document.documentElement.classList.remove('qy-no-scroll');
@@ -1159,11 +1233,10 @@
                     })),
                     saving: false,
                     dirty: false,
-                    dragFrom: null,
-                    dragId: null,
-                    dragType: null
+                    drag: null
                 };
                 ensureEditorStyle();
+                canvas().innerHTML = results[1].html;
                 renderLibrary();
                 document.getElementById('qy-blocks-library').hidden = window.matchMedia('(max-width: 900px)').matches;
                 buildEditorBar();
@@ -1182,20 +1255,25 @@
                     root.appendChild(empty);
                 } else {
                     wrapExistingBlocks();
-                    enhanceContent();
                 }
+                document.documentElement.classList.remove('qy-editor-loading');
+                loading?.remove();
+                enhanceContent();
                 canvas().scrollIntoView({ block: 'center' });
-            });
         }).catch(function (error) {
             console.warn('[QYBlocks] 初始化失败：', error);
-            toast(error.message, true);
+            if (!loading) return;
+            loading.querySelector('p').textContent = error.name === 'TimeoutError' ? '加载布局超时，请重试。' : (error.message || '无法加载布局');
+            var retry = loading.querySelector('button');
+            retry.hidden = false;
+            retry.onclick = function () { location.reload(); };
         });
     }
 
     function init() {
         removeOldEditor();
-        enhanceContent();
-        startEditor();
+        if (canvas()?.hasAttribute('data-qy-block-editor')) startEditor();
+        else enhanceContent();
     }
 
     window.addEventListener('beforeunload', function (event) {

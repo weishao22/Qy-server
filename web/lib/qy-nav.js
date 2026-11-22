@@ -20,6 +20,7 @@
     var PERMANENT = '#menu-box, #footer, #musicControl, #bgMusic, #page-loader, #qy-scrollbar, #qy-toast, #qy-nav-progress, #qy-edit-bar, #qy-hint, [data-qy-global]';
 
     var nativeSetTimeout = window.setTimeout;
+    var progressTimer;
     var nativeSetInterval = window.setInterval;
     var nativeAddEventListener = window.EventTarget.prototype.addEventListener;
 
@@ -52,12 +53,13 @@
         bar = document.createElement('div');
         bar.id = 'qy-nav-progress';
         bar.setAttribute('data-qy-global', '1');
-        bar.innerHTML = '<span></span>';
+        bar.innerHTML = '<span></span><div role="status">正在加载页面…</div>';
         document.body.appendChild(bar);
         return bar;
     }
 
     function startProgress() {
+        clearTimeout(progressTimer);
         var bar = ensureProgress();
         bar.classList.remove('done');
         bar.classList.add('active');
@@ -76,7 +78,7 @@
         var span = bar.firstElementChild;
         span.style.width = '100%';
         bar.classList.add('done');
-        setTimeout(function () {
+        progressTimer = setTimeout(function () {
             bar.classList.remove('active', 'done');
             span.style.transition = 'none';
             span.style.width = '0';
@@ -91,7 +93,9 @@
         style.textContent =
             '#qy-nav-progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:2147483002;pointer-events:none;opacity:0;transition:opacity .2s}' +
             '#qy-nav-progress.active{opacity:1}' +
-            '#qy-nav-progress>span{display:block;height:100%;width:0;background:linear-gradient(90deg,#f8a5c2,#d7c2f0);box-shadow:0 0 8px rgba(240,120,157,.6)}';
+            '#qy-nav-progress>span{position:relative;z-index:1;display:block;height:100%;width:0;background:linear-gradient(90deg,#f8a5c2,#d7c2f0);box-shadow:0 0 8px rgba(240,120,157,.6)}' +
+            '#qy-nav-progress>div{display:none}' +
+            '#qy-nav-progress.active:not(.done)>div{display:grid;position:fixed;inset:3px 0 0;place-items:center;background:#fff8fc;color:#813a62;pointer-events:auto}';
         document.head.appendChild(style);
     }
 
@@ -428,12 +432,12 @@
             return;
         } finally {
             state.navigating = false;
-            endProgress();
             if (state.queued) {
                 var next = state.queued;
                 state.queued = null;
                 navigate(next.href, next.options);
             }
+            if (!state.navigating) endProgress();
         }
     }
 
