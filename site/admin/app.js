@@ -301,6 +301,34 @@ el('page-picker').addEventListener('change', ({ target }) => {
     else selectPage(target.value.slice(5) || null);
 });
 
+const createPageDialog = el('page-create-dialog');
+const createPageForm = el('page-create-form');
+el('page-create').addEventListener('click', () => {
+    el('page-create-error').hidden = true;
+    createPageDialog.showModal();
+});
+el('page-create-cancel').addEventListener('click', () => createPageDialog.close());
+createPageForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = createPageForm.querySelector('[type="submit"]');
+    if (button.disabled) return;
+    const errorBox = el('page-create-error');
+    errorBox.hidden = true;
+    button.disabled = true;
+    try {
+        const result = await api('/api/admin/pages', {
+            method: 'POST',
+            body: JSON.stringify(Object.fromEntries(new FormData(createPageForm)))
+        });
+        location.assign(`${result.sitePath}?edit=1`);
+    } catch (error) {
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+    } finally {
+        button.disabled = false;
+    }
+});
+
 /* ---------------- 条目加载与渲染 ---------------- */
 async function selectPage(sitePath) {
     state.scopeSelected = true;
@@ -311,13 +339,13 @@ async function selectPage(sitePath) {
     const blockEdit = el('block-edit-link');
     blockEdit.hidden = !sitePath;
     if (sitePath) {
-        preview.hidden = false;
+        const page = state.pages.find((p) => p.sitePath === sitePath);
+        preview.hidden = page?.published === false;
         preview.href = sitePath;
         blockEdit.href = `${sitePath}?edit=1`;
         el('page-title').textContent = pageLabel(sitePath);
-        const page = state.pages.find((p) => p.sitePath === sitePath);
         el('page-meta').textContent = page
-            ? `${page.count} 段可编辑文字`
+            ? `${page.published === false ? '未发布 · ' : ''}${page.count} 段可编辑文字`
             : '';
     } else {
         preview.hidden = true;

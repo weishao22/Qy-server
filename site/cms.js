@@ -9,6 +9,7 @@ const blocksStore = require('./layout');
 const ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = path.join(ROOT, 'data');
 const CONTENT_FILE = path.join(DATA_DIR, 'content.json');
+const PAGES_DIR = path.join(DATA_DIR, 'pages');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.kilo', 'data', 'site', 'server', '.vscode']);
 const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'code', 'pre']);
@@ -77,11 +78,30 @@ function walkHtml(dir = ROOT, out = []) {
 }
 
 function toSitePath(file) {
+  const slug = path.relative(PAGES_DIR, file).split(path.sep).join('/').match(/^([a-z0-9-]+)\/index\.html$/);
+  if (slug) return `/pages/${slug[1]}/`;
   let rel = path.relative(ROOT, file).split(path.sep).join('/');
   if (rel.startsWith('web/')) rel = rel.slice(4);
   if (rel === 'index.html') return '/';
   if (rel.endsWith('/index.html')) return `/${rel.slice(0, -'index.html'.length)}`;
   return `/${rel}`;
+}
+
+function managedPageFile(urlPath) {
+  const match = /^\/pages\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(urlPath);
+  return match && match[1].length <= 64 ? path.join(PAGES_DIR, match[1], 'index.html') : null;
+}
+
+function pageFiles() {
+  return walkHtml().concat(fs.existsSync(PAGES_DIR) ? walkHtml(PAGES_DIR).filter((file) => managedPageFile(toSitePath(file)) === file) : []);
+}
+
+function createPage(file, title) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title><link rel="stylesheet" href="/lib/all.css"><script src="/lib/AllComponents.js"></script>
+</head><body><script src="/lib/all.js"></script></body></html>`, { flag: 'wx' });
 }
 
 function hashKey(value) {
@@ -206,11 +226,12 @@ function effectiveValue(entry, source) {
 
 function listPages() {
   const store = loadStore();
-  return walkHtml()
+  return pageFiles()
     .map((file) => {
       const page = collectPage(file, store);
       return {
         sitePath: page.sitePath,
+        ...(managedPageFile(page.sitePath) === file ? { published: blocksStore.getLayout(page.sitePath, { publishedOnly: true }) !== null } : {}),
         file: path.relative(ROOT, file).split(path.sep).join('/'),
         count: page.items.length,
         editable: page.items.filter((item) => !effectiveValue(store.entries[item.key], item.source).overridden).length
@@ -221,7 +242,7 @@ function listPages() {
 
 function listEntries({ page, query } = {}) {
   const store = loadStore();
-  const scanned = walkHtml().map((file) => collectPage(file, store));
+  const scanned = pageFiles().map((file) => collectPage(file, store));
 
   const usage = new Map();
   const pagesOf = new Map();
@@ -392,7 +413,7 @@ function injectClientRuntime(html, blockEditor) {
     '<script src="/lib/marked.min.js" data-qy-global="1"></script>',
     '<script src="/lib/comments-widget.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
     '<script src="/lib/qy-widgets.js" data-qy-global="1"></script>',
-    '<script src="/lib/qy-blocks.js?v=20261122-drop-frame" data-qy-global="1"></script>',
+    '<script src="/lib/qy-blocks.js?v=20261122-managed-pages" data-qy-global="1"></script>',
     '<script src="/lib/qy-nav.js?v=20261122-loading" data-qy-global="1"></script>'
   ].join('\n');
   let output = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tags}\n</head>`) : tags + html;
@@ -553,6 +574,8 @@ module.exports = {
   DATA_DIR,
   walkHtml,
   toSitePath,
+  managedPageFile,
+  createPage,
   listPages,
   listEntries,
   listOriginalSections,

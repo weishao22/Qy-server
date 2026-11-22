@@ -543,10 +543,12 @@ app.get('/api/site/layout', requireAuth, (req, res) => {
   const sitePath = resolveBlockPage(req.query.path);
   if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
   const blocks = layoutStore.getLayout(sitePath);
+  const file = resolveHtmlFile(sitePath);
   res.setHeader('Cache-Control', 'no-cache');
   res.json({ path: sitePath, exists: blocks !== null, blocks: blocks || [],
+    ...(cms.managedPageFile(sitePath) === file ? { published: layoutStore.getLayout(sitePath, { publishedOnly: true }) !== null } : {}),
     ...(req.query.editor === '1' ? { html: layoutStore.renderBlocks(blocks, { sitePath, blockEditor: true }) } : {}),
-    originals: cms.listOriginalSections(resolveHtmlFile(sitePath)), hiddenOriginals: layoutStore.getHiddenOriginals(sitePath) });
+    originals: cms.listOriginalSections(file), hiddenOriginals: layoutStore.getHiddenOriginals(sitePath) });
 });
 
 function parseCookies(req) {
@@ -645,6 +647,26 @@ app.get('/api/admin/pages', requireAuth, (req, res) => {
     sources: [...data.listSources(store), ...scripts.listSources(store)],
     stats: cms.stats()
   });
+});
+
+app.post('/api/admin/pages', requireAuth, (req, res) => {
+  const { slug, title } = req.body || {};
+  const name = typeof title === 'string' ? title.trim() : '';
+  if (typeof slug !== 'string' || slug.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
+      /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(slug) || !name || name.length > 100) {
+    return res.status(400).json({ error: '请输入页面标题，网址仅支持小写字母、数字和连字符' });
+  }
+  const sitePath = `/pages/${slug}/`;
+  if (resolveHtmlFile(sitePath) || resolveHtmlFile(sitePath.slice(0, -1))) {
+    return res.status(409).json({ error: '此页面网址已存在' });
+  }
+  try {
+    cms.createPage(cms.managedPageFile(sitePath), name);
+  } catch (error) {
+    if (error.code === 'EEXIST') return res.status(409).json({ error: '此页面网址已存在' });
+    throw error;
+  }
+  res.status(201).json({ sitePath });
 });
 
 app.get('/api/admin/entries', requireAuth, (req, res) => {
@@ -1003,6 +1025,8 @@ function resolveHtmlFile(urlPath) {
     if (!decoded.endsWith('/')) candidates.push(target, `${target}.html`);
     candidates.push(path.join(target, 'index.html'));
   }
+  const managed = cms.managedPageFile(decoded);
+  if (managed) candidates.push(managed);
   for (const candidate of candidates) {
     try {
       const stat = fs.statSync(candidate);
@@ -1048,6 +1072,11 @@ app.get(/^\/(?!api\/|admin\/?$|admin-assets\/).*/, (req, res, next) => {
     if (blockEditor && !canEdit) {
       res.setHeader('Cache-Control', 'private, no-store');
       return res.redirect(`/admin?editPage=${encodeURIComponent(cms.toSitePath(file))}`);
+    }
+    if (!blockEditor && cms.managedPageFile(cms.toSitePath(file)) === file &&
+        layoutStore.getLayout(cms.toSitePath(file), { publishedOnly: true }) === null) {
+      res.setHeader('Cache-Control', 'no-store');
+      return next();
     }
     const html = cms.renderPage(file, { blockEditor, canEdit });
     res.setHeader('Content-Type', MIME['.html']);

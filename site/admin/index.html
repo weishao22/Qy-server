@@ -82,6 +82,7 @@
                             <p class="editor-meta" id="page-meta"></p>
                         </div>
                         <div class="editor-head-actions">
+                            <button type="button" class="btn-ghost" id="page-create">新建页面</button>
                             <a class="btn-ghost" id="preview-link" href="/" target="_blank" rel="noopener" hidden>预览此页</a>
                             <a class="btn-primary" id="block-edit-link" href="/?edit=1" target="_blank" rel="noopener" hidden>可视化区块编辑</a>
                         </div>
@@ -98,6 +99,22 @@
                     </div>
                 </main>
             </div>
+
+            <dialog id="page-create-dialog" class="db-dialog" aria-labelledby="page-create-title">
+                <form id="page-create-form">
+                    <header class="db-dialog-head"><h2 id="page-create-title">新建页面</h2></header>
+                    <div class="db-dialog-body">
+                        <label class="field"><span>页面标题</span><input name="title" required maxlength="100"></label>
+                        <label class="field"><span>页面网址：/pages/…/</span><input name="slug" required maxlength="64" pattern="[a-z0-9]+(?:\x2d[a-z0-9]+)*" placeholder="例如 server-guide"></label>
+                        <p class="editor-meta">创建后先进入编辑器，发布区块后访客才可访问。</p>
+                        <p id="page-create-error" class="form-error" role="alert" hidden></p>
+                    </div>
+                    <footer class="db-dialog-foot"><div class="db-dialog-actions">
+                        <button type="button" class="btn-ghost" id="page-create-cancel">取消</button>
+                        <button type="submit" class="btn-primary">创建并编辑</button>
+                    </div></footer>
+                </form>
+            </dialog>
 
             <div class="savebar" id="savebar" hidden>
                 <span id="savebar-text" role="status">有未发布的修改</span>
@@ -286,7 +303,7 @@
 
     <div class="toast" id="toast" hidden></div>
 
-    <script src="/admin-assets/app.js?v=20261121-editor2"></script>
+    <script src="/admin-assets/app.js?v=20261122-managed-pages"></script>
     <script src="/admin-assets/dashboard.js?v=20261115d"></script>
 </body>
 

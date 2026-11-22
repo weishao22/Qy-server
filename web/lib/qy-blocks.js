@@ -20,7 +20,7 @@
         '#qy-blocks-editorbar [aria-pressed="true"]{background:#a34770;color:#fff;}',
         '.qy-preview-shade{position:fixed;inset:0;background:#f0e4ec;z-index:3990;}',
         'body.qy-block-preview{overflow:hidden;}',
-        'body.qy-block-preview #qy-blocks-page[data-qy-preview]{position:fixed;inset:82px 12px 14px;margin:0 auto;',
+        'body.qy-block-preview #qy-blocks-page[data-qy-preview]{position:fixed;inset:calc(var(--qy-editorbar-height,52px) + 12px) 12px 14px;margin:0 auto;',
         'z-index:3991;box-sizing:border-box;overflow:auto;border:0;background:#fff;padding:24px 20px 40px;align-content:start;}',
         'body.qy-block-preview #qy-blocks-page[data-qy-preview="mobile"]{width:min(390px,calc(100% - 24px));padding-inline:14px;grid-template-columns:minmax(0,1fr);gap:22px;}',
         '#qy-blocks-page[data-qy-preview="mobile"] > *{grid-column:1 / -1;}',
@@ -30,7 +30,7 @@
         '#qy-blocks-page[data-qy-preview] .qy-block-tools,#qy-blocks-page[data-qy-preview] .qy-block-empty{display:none;}',
         '#qy-blocks-page[data-qy-preview] .qy-block-edit-wrap:has(> .qy-block-empty){display:none;}',
         '#qy-blocks-page[data-qy-preview] #qy-blocks-empty-canvas{background:none;border:0;}',
-        '#qy-blocks-library{position:fixed;top:64px;left:16px;width:260px;max-height:calc(100vh - 84px);overflow:auto;z-index:3900;',
+        '#qy-blocks-library{position:fixed;top:calc(var(--qy-editorbar-height,52px) + 12px);left:16px;width:260px;max-height:calc(100vh - var(--qy-editorbar-height,52px) - 32px);overflow:auto;z-index:3900;',
         'background:rgba(255,255,255,.98);border:1px solid #f1dbe6;border-radius:14px;box-shadow:0 16px 40px rgba(180,140,170,.22);',
         'padding:12px;font-family:"微软雅黑","Microsoft YaHei",sans-serif;font-size:12.5px;color:#5b5560;}',
         '#qy-blocks-library h4{margin:0 0 8px;font-size:14px;color:#c25a7f;}',
@@ -41,7 +41,9 @@
         '#qy-blocks-library .qy-lib-item:hover{background:#f8dbe8;border-color:#efb9d0;}',
         '#qy-blocks-library .qy-lib-item i{color:#e08aad;width:14px;text-align:center;}',
         '#qy-blocks-library .qy-lib-hint{font-size:11.5px;color:#b3a7bb;line-height:1.6;}',
-        'body.qy-block-editing{padding-top:52px;}',
+        'html:has(body.qy-block-editing){scroll-padding-top:calc(var(--qy-editorbar-height,52px) + 12px);}',
+        'body.qy-block-editing{padding-top:var(--qy-editorbar-height,52px);}',
+        'body.qy-block-editing #menu-box{display:none!important;}',
         'body.qy-block-editing #qy-blocks-page{padding-top:24px;}',
         '@media(min-width:1000px){body.qy-block-editing:not(.qy-block-preview):has(#qy-blocks-library:not([hidden])) #qy-blocks-page{margin-left:max(292px,calc((100% - 1200px)/2));margin-right:16px;}}',
         '#qy-blocks-page[data-qy-block-editor]{border:1px dashed #e4bed3;border-radius:12px;background:#fff9fc;}',
@@ -82,16 +84,16 @@
         '#qy-block-modal .qy-live-tip{font-size:11.5px;color:#b3a7bb;margin-top:6px;}',
         '#qy-blocks-library[hidden]{display:none}',
         '#qy-original-panel[hidden]{display:none}',
-        '#qy-original-panel{position:fixed;top:64px;right:16px;z-index:3950;width:min(360px,calc(100vw - 32px));',
-        'max-height:75vh;overflow:auto;background:#fff;color:#4a4450;border:1px solid #f1dbe6;border-radius:14px;padding:16px;',
+        '#qy-original-panel{position:fixed;top:calc(var(--qy-editorbar-height,52px) + 12px);right:16px;z-index:3950;width:min(360px,calc(100vw - 32px));',
+        'max-height:min(75vh,calc(100vh - var(--qy-editorbar-height,52px) - 32px));overflow:auto;background:#fff;color:#4a4450;border:1px solid #f1dbe6;border-radius:14px;padding:16px;',
         'box-shadow:0 16px 40px rgba(180,140,170,.22);font:14px "Microsoft YaHei",sans-serif}',
         '#qy-original-panel h2{font-size:16px;margin:0 0 6px}#qy-original-panel p{font-size:12px;margin:0 0 8px}',
         '#qy-original-panel div{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #f1dbe6;padding:7px 0}',
         '#qy-original-panel button{flex-shrink:0;cursor:pointer;border:0;border-radius:6px;background:#f7eef3;color:#8d391d;padding:6px 9px}',
         '@media(max-width:900px){#qy-blocks-editorbar{height:auto;min-height:52px;flex-wrap:wrap;gap:5px;padding:6px 8px}',
         '#qy-blocks-editorbar .qy-eb-tip{display:none}#qy-blocks-editorbar .qy-eb-actions{flex-wrap:wrap;margin-left:0}',
-        '#qy-blocks-library{top:95px;left:8px;width:min(260px,calc(100vw - 16px));max-height:50vh}',
-        '#qy-original-panel{top:110px;right:8px;max-height:65vh}}'
+        '#qy-blocks-library{left:8px;width:min(260px,calc(100vw - 16px));max-height:50vh}',
+        '#qy-original-panel{right:8px;max-height:65vh}}'
     ].join('');
 
     function ensureEditorStyle() {
@@ -954,9 +956,10 @@
         var resetBtn = document.createElement('button');
         resetBtn.type = 'button';
         resetBtn.className = 'qy-danger';
-        resetBtn.textContent = '还原原页面';
+        var managed = editor.published !== undefined;
+        resetBtn.textContent = managed ? '清空并取消发布' : '还原原页面';
         resetBtn.addEventListener('click', function () {
-            if (editor.saving || !confirm('恢复所有原页面内容，并移除此页的附加区块？')) return;
+            if (editor.saving || !confirm(managed ? '清空此页区块并取消发布？' : '恢复所有原页面内容，并移除此页的附加区块？')) return;
             api('/api/site/layout?path=' + encodeURIComponent(editor.path), { method: 'DELETE' })
                 .then(function () { editor.dirty = false; location.reload(); })
                 .catch(function (e) { toast(e.message, true); });
@@ -979,6 +982,7 @@
         exit.addEventListener('click', function () {
             if (editor.saving || (editor.dirty && !confirm('放弃未发布的修改？'))) return;
             editor.dirty = false;
+            if (editor.published === false) { location.assign('/admin'); return; }
             var url = new URL(location.href);
             url.searchParams.delete('edit');
             location.assign(url);
@@ -997,6 +1001,11 @@
         bindLayoutPreview(bar, actions, preview);
         document.body.appendChild(bar);
         document.body.classList.add('qy-block-editing');
+        function reserveToolbarSpace() {
+            document.documentElement.style.setProperty('--qy-editorbar-height', bar.offsetHeight + 'px');
+        }
+        reserveToolbarSpace();
+        new ResizeObserver(reserveToolbarSpace).observe(bar);
     }
 
     function bindLayoutPreview(bar, actions, opener) {
@@ -1169,6 +1178,7 @@
             body: JSON.stringify({ path: editor.path, blocks: ordered, hiddenOriginals: Array.from(editor.hiddenOriginals) })
         }).then(function () {
             editor.blocks = ordered;
+            if (editor.published !== undefined) editor.published = true;
             editor.dirty = false;
             if (btn) btn.textContent = '发布区块';
             toast('区块已发布');
@@ -1223,6 +1233,7 @@
                 editor = {
                     types: results[0].types || [],
                     path: results[1].path || currentPath(),
+                    published: results[1].published,
                     blocks: (results[1].blocks || []).slice(),
                     originals: new Map((results[1].originals || []).map(function (section) {
                         section.node = document.querySelector('[data-qy-original="' + section.id + '"]');
@@ -1259,7 +1270,7 @@
                 document.documentElement.classList.remove('qy-editor-loading');
                 loading?.remove();
                 enhanceContent();
-                canvas().scrollIntoView({ block: 'center' });
+                canvas().scrollIntoView({ block: 'start' });
         }).catch(function (error) {
             console.warn('[QYBlocks] 初始化失败：', error);
             if (!loading) return;
