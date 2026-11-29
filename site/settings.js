@@ -12,6 +12,7 @@ const DEFAULTS = {
   mc: {
     host: 'mc.qyserver.top',
     port: 41657,
+    type: 'bedrock',
     srv: true,
     recordCronMinutes: 2,
     extraServers: []

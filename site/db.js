@@ -132,8 +132,7 @@ function removeByTypeAndKey(type, key) {
   db.prepare('DELETE FROM content WHERE type = ? AND key = ?').run(type, key);
 }
 
-function seedFromJson() {
-  const seedDir = path.join(__dirname, '.seed');
+function seedFromJson(seedDir = path.join(__dirname, '.seed')) {
   const files = [
     { file: 'images.json', type: 'gallery_image' },
     { file: 'updata.json', type: 'changelog_entry' },
@@ -148,14 +147,29 @@ function seedFromJson() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(type, key) DO NOTHING
   `);
-  return db.transaction(() => {
+  let inserted = 0;
+  const skipped = [];
+  const importFile = (file, importRows) => {
+    try {
+      inserted += importRows();
+    } catch (error) {
+      if (!error.code?.startsWith('SQLITE_CONSTRAINT') && error.code?.startsWith('SQLITE_')) throw error;
+      skipped.push(file);
+      console.warn(`[seed] Skipped ${file}: ${error.message}`);
+    }
+  };
+  const importRows = db.transaction((writeRows) => {
     const ts = now();
-    let inserted = 0;
+    let count = 0;
     const add = (type, key, title, description, value, route, sortOrder) => {
-      inserted += insert.run(type, key, title, description, value, route, sortOrder, ts, ts).changes;
+      count += insert.run(type, key, title, description, value, route, sortOrder, ts, ts).changes;
     };
+    writeRows(add);
+    return count;
+  });
 
-    for (const { file, type } of files) {
+  for (const { file, type } of files) {
+    importFile(file, () => importRows((add) => {
       const data = JSON.parse(fs.readFileSync(path.join(seedDir, file), 'utf8'));
       let items = [];
       let single = false;
@@ -172,6 +186,7 @@ function seedFromJson() {
         items = [data];
       }
       items.forEach((item, i) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid seed entry');
         add(
           type,
           single ? 'main' : `${type}-${i}`,
@@ -182,33 +197,44 @@ function seedFromJson() {
           i
         );
       });
-    }
+    }));
+  }
 
-    const faqDir = path.join(seedDir, 'faq');
-    const mdDir = path.join(faqDir, 'md');
+  const faqDir = path.join(seedDir, 'faq');
+  const mdDir = path.join(faqDir, 'md');
+  const referenced = new Set();
+  let links = [];
+  importFile('faq/faqList.js', () => importRows((add) => {
     const problems = parseJsArray(fs.readFileSync(path.join(faqDir, 'faqList.js'), 'utf8'), 'problems');
     if (!Array.isArray(problems)) throw new Error('Invalid FAQ seed: faqList.js');
-
-    const referenced = new Set();
+    const files = [];
     problems.forEach((problem, i) => {
       const key = problem.id || `faq-${i}`;
       const title = problem.title || '';
       add('faq_item', key, title, problem.summary || '', JSON.stringify(problem), '/Configs/faq/faqList.js', i);
       if (problem.file) {
-        const name = path.basename(problem.file);
-        referenced.add(name);
-        add('faq_content', key, title, '', fs.readFileSync(path.join(mdDir, name), 'utf8'), problem.file, i);
+        files.push({ name: path.basename(problem.file), key, title, route: problem.file, order: i });
       }
     });
+    links = files;
+  }));
 
-    // FAQ detail pages look up Markdown by question ID; import only unlinked files here.
-    fs.readdirSync(mdDir).filter((name) => /\.md$/i.test(name)).sort().forEach((name, i) => {
-      if (referenced.has(name)) return;
-      add('faq_content', `md-${name.replace(/\.md$/i, '')}`, name, '',
-        fs.readFileSync(path.join(mdDir, name), 'utf8'), `/Configs/faq/md/${name}`, 1000 + i);
-    });
-    return inserted;
-  })();
+  const addMarkdown = ({ name, key, title, route, order }) => importFile(`faq/md/${name}`, () => importRows((add) => {
+    add('faq_content', key, title, '', fs.readFileSync(path.join(mdDir, name), 'utf8'), route, order);
+  }));
+  for (const link of links) {
+    referenced.add(link.name);
+    addMarkdown(link);
+  }
+  let markdown = [];
+  importFile('faq/md', () => {
+    markdown = fs.readdirSync(mdDir).filter((name) => /\.md$/i.test(name)).sort();
+    return 0;
+  });
+  markdown.forEach((name, i) => {
+    if (!referenced.has(name)) addMarkdown({ name, key: `md-${name.replace(/\.md$/i, '')}`, title: name, route: `/Configs/faq/md/${name}`, order: 1000 + i });
+  });
+  return { inserted, skipped };
 }
 
 module.exports = { db, list, get, insert, update, remove, removeByTypeAndKey, seedFromJson };

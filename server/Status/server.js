@@ -4,10 +4,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
 const express = require('express');
 const cron = require('node-cron');
 const cors = require('cors');
-const { statusBedrock } = require('minecraft-server-util');
+const { statusBedrock, status: statusJava } = require('minecraft-server-util');
 
 // ================== 配置区域 ==================
 const apiHost = process.env.HOST || '0.0.0.0';
@@ -19,11 +20,16 @@ const historyFile = path.resolve(
 );
 const historyRetentionMs = 2 * 60 * 60 * 1000;
 const historyMaxRecords = Number(process.env.HISTORY_MAX_RECORDS) || 1000;
-const recordCron = process.env.RECORD_CRON || '*/2 * * * *';
+const defaultRecordCron = '*/2 * * * *';
+const configuredCron = process.env.RECORD_CRON || defaultRecordCron;
+const recordCron = cron.validate(configuredCron) ? configuredCron : defaultRecordCron;
+if (recordCron !== configuredCron) console.warn(`Invalid RECORD_CRON; using ${defaultRecordCron}`);
 
 // 服务器信息
 const serverHost = process.env.MC_HOST || 'mc.qyserver.top';
-const serverPort = Number(process.env.MC_PORT) || 41657;
+const serverType = String(process.env.MC_TYPE || '').toLowerCase();
+const queryStatus = serverType === 'java' ? statusJava : statusBedrock;
+const serverPort = Number(process.env.MC_PORT) || (serverType === 'java' ? 25565 : 41657);
 // =================================================
 
 // 创建 Express 应用
@@ -39,9 +45,9 @@ app.use(cors({
 // ========== 服务器状态检查函数 ==========
 async function checkServerStatus() {
   try {
-    const result = await statusBedrock(serverHost, serverPort, {
+    const result = await queryStatus(serverHost, serverPort, {
       timeout: 10000,
-      enableSRV: true
+      enableSRV: process.env.MC_SRV !== 'false'
     });
     return { success: true, data: result };
   } catch (err) {
@@ -53,6 +59,19 @@ async function checkServerStatus() {
 // ========== 本地历史记录 ==========
 let history = [];
 let saveQueue = Promise.resolve();
+let statusCache = null;
+let checking = null;
+const CACHE_TTL = 5000;
+
+function getStatus({ fresh = false } = {}) {
+  if (checking) return checking;
+  if (!fresh && statusCache && Date.now() - statusCache.at < CACHE_TTL) return Promise.resolve(statusCache.result);
+  checking = checkServerStatus().then((result) => {
+    statusCache = { at: Date.now(), result };
+    return result;
+  }).finally(() => { checking = null; });
+  return checking;
+}
 
 function createRecord(statusResult) {
   const time = new Date().toISOString();
@@ -120,7 +139,7 @@ function saveHistory() {
 }
 
 async function recordStatus() {
-  const statusResult = await checkServerStatus();
+  const statusResult = await getStatus({ fresh: true });
   const record = createRecord(statusResult);
   history.push(record);
   pruneHistory();
@@ -136,12 +155,9 @@ async function recordStatus() {
 function start() {
   loadHistory();
 
-  // ========== 定时任务：每 2 分钟记录一次状态并清理过期记录 ==========
-  cron.schedule(recordCron, () => {
-    recordStatus().catch((err) => {
-      console.error('记录任务失败:', err);
-    });
-  });
+  let task;
+  let recording;
+  let stopping = false;
 
   // ========== API：获取最近 2 小时记录 ==========
   app.get(historyPath, (req, res) => {
@@ -157,22 +173,11 @@ function start() {
     res.json(rows);
   });
 
-  // ========== 缓存：5秒内复用上次查询结果 ==========
-  let statusCache = null;
-  let cacheTime = 0;
-  const CACHE_TTL = 5000;
-
   // ========== API：实时获取服务器状态（带 5 秒缓存） ==========
   app.get(statusPath, async (req, res) => {
-    const now = Date.now();
-    if (statusCache && (now - cacheTime) < CACHE_TTL) {
-      return res.json(statusCache);
-    }
-
-    const statusResult = await checkServerStatus();
-
+    const statusResult = await getStatus();
     if (statusResult.success) {
-      statusCache = {
+      res.json({
         online: true,
         players: {
           online: statusResult.data.players?.online || 0,
@@ -180,9 +185,7 @@ function start() {
         },
         motd: statusResult.data.motd?.clean || 'Unknown',
         version: statusResult.data.version
-      };
-      cacheTime = now;
-      res.json(statusCache);
+      });
     } else {
       res.json({
         online: false,
@@ -192,7 +195,31 @@ function start() {
   });
 
   // ========== 启动服务 ==========
-  app.listen(apiPort, apiHost, () => {
+  const server = http.createServer(app);
+  async function shutdown(code = 0) {
+    if (stopping) return;
+    stopping = true;
+    process.exitCode = code;
+    const timeout = setTimeout(() => process.exit(1), 15000);
+    timeout.unref();
+    await task?.destroy();
+    await Promise.all([new Promise((resolve) => server.close(resolve)), recording]);
+    await saveQueue;
+    clearTimeout(timeout);
+  }
+  const stop = () => shutdown().catch((error) => { console.error(error); process.exitCode = 1; });
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  server.on('error', (error) => {
+    console.error(`[status] ${apiHost}:${apiPort}: ${error.message}`);
+    shutdown(1).catch(console.error);
+  });
+  server.listen(apiPort, apiHost, () => {
+    task = cron.schedule(recordCron, () => {
+      if (stopping || recording) return;
+      recording = recordStatus().catch((err) => console.error('记录任务失败:', err)).finally(() => { recording = null; });
+      return recording;
+    });
     console.log(`MC 状态服务已启动: http://${apiHost}:${apiPort}`);
     console.log('历史记录文件:', historyFile);
   });

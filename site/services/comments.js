@@ -14,7 +14,9 @@ const commentPostLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, message: { 
 let comments = [];
 let views = {};
 let loaded = false;
-const cooldown = new Map();
+const MAX_COOLDOWNS = 5000;
+const commentCooldown = new Map();
+const viewCooldown = new Map();
 let saveQueue = Promise.resolve();
 
 function load() {
@@ -62,20 +64,22 @@ function escapeText(value, max) {
 }
 
 function clientIp(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return forwarded || req.socket.remoteAddress || 'unknown';
+  return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
-function checkCooldown(key, ms) {
+function checkCooldown(cooldown, key, ms) {
+  if (ms <= 0) return 0;
   const now = Date.now();
-  const last = cooldown.get(key) || 0;
-  if (now - last < ms) return Math.ceil((ms - (now - last)) / 1000);
-  cooldown.set(key, now);
-  if (cooldown.size > 5000) {
-    for (const [k, t] of cooldown) {
-      if (now - t > 30 * 60 * 1000) cooldown.delete(k);
-    }
+  const last = cooldown.get(key);
+  if (last !== undefined && now - last < ms) return Math.ceil((ms - (now - last)) / 1000);
+  cooldown.delete(key);
+  while (cooldown.size) {
+    const [oldest, time] = cooldown.entries().next().value;
+    if (now - time < ms) break;
+    cooldown.delete(oldest);
   }
+  if (cooldown.size >= MAX_COOLDOWNS) return Math.ceil(ms / 1000);
+  cooldown.set(key, now);
   return 0;
 }
 
@@ -133,7 +137,7 @@ function mount(app) {
       res.status(400).json({ error: '请填写有效邮箱' });
       return;
     }
-    const wait = checkCooldown(`${clientIp(req)}|${pagePath}`, Number(config.cooldownMs) || 20000);
+    const wait = checkCooldown(commentCooldown, `${clientIp(req)}|${pagePath}`, config.cooldownMs ?? 20000);
     if (wait > 0) {
       res.status(429).json({ error: `发言太快，请 ${wait} 秒后再试` });
       return;
@@ -163,7 +167,7 @@ function mount(app) {
     load();
     const pagePath = normalizePath((req.body || {}).path || req.query.path);
     const config = settings.views();
-    const wait = checkCooldown(`view|${clientIp(req)}|${pagePath}`, Number(config.cooldownMs) || 60000);
+    const wait = checkCooldown(viewCooldown, `${clientIp(req)}|${pagePath}`, config.cooldownMs ?? 60000);
     if (wait === 0) {
       views[pagePath] = (views[pagePath] || 0) + 1;
       persist();

@@ -225,13 +225,19 @@
             </div>
 
             <div class="settings-grid">
+                <form class="settings-card" id="settings-site">
+                    <h3>站点</h3>
+                    <label class="field"><span>站点名称</span><input type="text" name="siteName" maxlength="100" required></label>
+                </form>
                 <form class="settings-card" id="settings-mc">
                     <h3>Minecraft 服务器</h3>
                     <label class="field"><span>服务器地址</span><input type="text" name="host"></label>
                     <label class="field"><span>端口</span><input type="number" name="port" min="1" max="65535"></label>
+                    <label class="field"><span>主服协议</span><select name="type"><option value="bedrock">Bedrock</option><option value="java">Java</option><option value="auto">自动识别</option></select></label>
                     <label class="field checkbox"><input type="checkbox" name="srv"> <span>启用 SRV 解析</span></label>
                     <label class="field"><span>记录间隔（分钟）</span><input type="number" name="recordCronMinutes" min="1" max="120"></label>
                     <label class="field"><span>额外服务器（每行：名称|地址|端口|类型），类型填 java 或 bedrock，可省略自动识别</span><textarea name="extraServers" rows="3" placeholder="JAVA|java.qyserver.top|25565|java"></textarea></label>
+                    <button type="button" id="settings-status-refresh" class="link-btn">立即查询并记录已保存的主服</button>
                 </form>
 
                 <form class="settings-card" id="settings-danmaku">
@@ -264,6 +270,7 @@
                     <label class="field"><span>发表冷却（毫秒）</span><input type="number" name="cooldownMs" min="0" max="600000"></label>
                     <label class="field"><span>最大字数</span><input type="number" name="maxLength" min="10" max="5000"></label>
                     <label class="field"><span>昵称最大长度</span><input type="number" name="maxNick" min="2" max="60"></label>
+                    <label class="field"><span>本站评论显示条数</span><input type="number" name="pageSize" min="1" max="200"></label>
                 </form>
 
                 <form class="settings-card" id="settings-views">

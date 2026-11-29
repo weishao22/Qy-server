@@ -14,7 +14,8 @@ let history = [];
 let saveQueue = Promise.resolve();
 let saveTimer = null;
 let cache = null;
-let cacheTime = 0;
+let pending = null;
+let recording = null;
 
 function loadHistory() {
   try {
@@ -67,23 +68,23 @@ async function queryBedrock(host, port, srv) {
   return statusBedrock(host, port, { timeout: 8000, enableSRV: srv !== false });
 }
 
-async function queryJava(host, port) {
-  return statusJava(host, port, { timeout: 8000 });
+async function queryJava(host, port, srv) {
+  return statusJava(host, port, { timeout: 8000, enableSRV: srv !== false });
 }
 
 async function checkServer(host, port, srv, type) {
   const tasks = [];
   const proto = String(type || '').toLowerCase();
   if (proto === 'java') {
-    tasks.push(() => queryJava(host, port));
+    tasks.push(() => queryJava(host, port, srv));
   } else if (proto === 'bedrock') {
     tasks.push(() => queryBedrock(host, port, srv));
   } else {
     // 未指定类型：按端口猜测，失败再换另一种协议
     const n = Number(port) || 0;
     const javaFirst = n === 25565 || n === 25564;
-    const first = javaFirst ? () => queryJava(host, port) : () => queryBedrock(host, port, srv);
-    const second = javaFirst ? () => queryBedrock(host, port, srv) : () => queryJava(host, port);
+    const first = javaFirst ? () => queryJava(host, port, srv) : () => queryBedrock(host, port, srv);
+    const second = javaFirst ? () => queryBedrock(host, port, srv) : () => queryJava(host, port, srv);
     tasks.push(first, second);
   }
   let lastError = null;
@@ -97,9 +98,8 @@ async function checkServer(host, port, srv, type) {
   return { success: false, error: lastError ? lastError.message : 'unknown' };
 }
 
-async function fetchStatus() {
-  const config = settings.mc();
-  const result = await checkServer(config.host, config.port, config.srv, 'bedrock');
+async function probe(config) {
+  const result = await checkServer(config.host, config.port, config.srv, config.type);
   if (!result.success) {
     return { online: false, error: result.error, updatedAt: new Date().toISOString() };
   }
@@ -118,49 +118,58 @@ async function fetchStatus() {
   };
 }
 
-async function record() {
+function fetchStatus({ fresh = false } = {}) {
   const config = settings.mc();
-  const result = await checkServer(config.host, config.port, config.srv, 'bedrock');
-  const time = new Date().toISOString();
-  history.push(
-    result.success
-      ? {
-          time,
-          online: (result.data.players && result.data.players.online) || 0,
-          max: (result.data.players && result.data.players.max) || 0,
-          status: 1
-        }
-      : { time, online: 0, max: 0, status: 0 }
-  );
-  prune();
-  scheduleSave();
+  const key = JSON.stringify([config.host, config.port, config.type, config.srv]);
+  if (pending?.key === key) return pending.result;
+  if (!fresh && cache?.key === key && Date.now() - cache.at < CACHE_TTL) return Promise.resolve(cache.data);
+  const result = probe(config).then((data) => {
+    if (pending?.result === result) cache = { key, at: Date.now(), data };
+    return data;
+  }).finally(() => {
+    if (pending?.result === result) pending = null;
+  });
+  pending = { key, result };
+  return result;
+}
+
+function record() {
+  if (recording) return recording;
+  recording = fetchStatus({ fresh: true }).then((data) => {
+    history.push({ time: data.updatedAt, online: data.players?.online || 0, max: data.players?.max || 0, status: Number(data.online) });
+    prune();
+    scheduleSave();
+    return data;
+  }).finally(() => { recording = null; });
+  return recording;
 }
 
 async function cluster() {
   const config = settings.mc();
   const servers = [
-    { name: config.host, host: config.host, port: config.port, srv: config.srv, type: 'bedrock' },
+    config,
     ...(Array.isArray(config.extraServers) ? config.extraServers : [])
   ].slice(0, 12);
   const results = await Promise.all(
-    servers.map(async (server) => {
-      const result = await checkServer(server.host, server.port, server.srv, server.type);
-      if (!result.success) {
+    servers.map(async (server, index) => {
+      const data = index === 0 ? await fetchStatus() : await probe(server);
+      const name = server.name || (index === 0 ? server.host : `${server.host}:${server.port}`);
+      if (!data.online) {
         return {
-          server: server.name || `${server.host}:${server.port}`,
+          server: name,
           status: 'offline',
-          error: result.error,
-          last_updated: new Date().toISOString()
+          error: data.error,
+          last_updated: data.updatedAt
         };
       }
       return {
-        server: server.name || `${server.host}:${server.port}`,
+        server: name,
         status: 'online',
-        online_players: (result.data.players && result.data.players.online) || 0,
-        max_players: (result.data.players && result.data.players.max) || 0,
-        motd: (result.data.motd && result.data.motd.clean) || '',
-        version: result.data.version,
-        last_updated: new Date().toISOString()
+        online_players: data.players.online,
+        max_players: data.players.max,
+        motd: data.motd,
+        version: data.version,
+        last_updated: data.updatedAt
       };
     })
   );
@@ -172,17 +181,7 @@ function mount(app) {
 
   app.get('/api/status', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const now = Date.now();
-    if (cache && now - cacheTime < CACHE_TTL) {
-      res.json(cache);
-      return;
-    }
-    const data = await fetchStatus();
-    if (data.online) {
-      cache = data;
-      cacheTime = now;
-    }
-    res.json(data);
+    res.json(await fetchStatus());
   });
 
   app.get('/api/history', (req, res) => {
@@ -215,7 +214,7 @@ function mount(app) {
     if (typeof interval.unref === 'function') interval.unref();
   };
   tick();
-  record().catch(() => {});
+  record().catch((error) => console.error('[status] 初始记录失败:', error.message));
   return {
     getHistory: () => history.slice(),
     record,

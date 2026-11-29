@@ -22,6 +22,8 @@ npm start
 
 默认监听 `0.0.0.0:3000`。需要 Node.js 18 及以上版本。
 
+也可按 `.env.example` 配置环境变量。Node.js 20.6 及以上支持用 `node --env-file=.env server.js` 启动；`npm start` 不会自动加载 `.env`。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -30,6 +32,8 @@ npm start
 | `PORT` | `3000` | HTTP 服务端口 |
 | `MC_HOST` | `mc.qyserver.top` | 要检测的 Minecraft 服务器地址 |
 | `MC_PORT` | `41657` | 要检测的 Minecraft 服务器端口 |
+| `MC_TYPE` | `bedrock` | 设置为 `java` 时使用 Java 协议，默认端口改为 `25565` |
+| `MC_SRV` | `true` | 设置为 `false` 关闭 SRV 解析 |
 | `HISTORY_FILE` | `status-history.json` | 历史记录 JSON 文件路径 |
 | `HISTORY_MAX_RECORDS` | `1000` | 历史记录最大条数 |
 | `RECORD_CRON` | `*/2 * * * *` | 状态记录定时表达式 |

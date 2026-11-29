@@ -103,6 +103,22 @@ function pruneSessions() {
   }
 }
 
+function sessionToken(header) {
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0 || part.slice(0, index).trim() !== 'qy_admin') continue;
+    try {
+      const token = decodeURIComponent(part.slice(index + 1).trim());
+      if (/^[a-f0-9]{64}$/.test(token)) return token;
+    } catch {
+      // Ignore malformed cookie values.
+    }
+  }
+  return '';
+}
+
+setInterval(pruneSessions, 60 * 60 * 1000).unref();
+
 module.exports = {
   DATA_DIR,
   initialize,
@@ -111,6 +127,7 @@ module.exports = {
   mustChangePassword,
   createSession,
   validateSession,
+  sessionToken,
   destroySession,
   pruneSessions,
   SESSION_TTL

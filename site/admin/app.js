@@ -489,12 +489,14 @@ function buildEntryCard(entry) {
         if (next === original) {
             state.dirty.delete(id);
         } else {
+            const existing = state.dirty.get(id);
             state.dirty.set(id, {
+                id: entry.id,
+                revision: existing ? existing.revision : entry.revision,
                 key: entry.key,
-                source: entry.source,
+                source: existing ? existing.source : entry.source,
                 value: next,
-                pages: entry.pages,
-                force: Boolean(state.dirty.get(id)?.force)
+                force: Boolean(existing?.force)
             });
         }
         updateSaveBar();
@@ -535,10 +537,11 @@ function buildEntryCard(entry) {
         force.textContent = '强制沿用已保存内容';
         force.addEventListener('click', () => {
             state.dirty.set(id, {
+                id: entry.id,
+                revision: entry.revision,
                 key: entry.key,
                 source: entry.source,
                 value: entry.stored,
-                pages: entry.pages,
                 force: true
             });
             textarea.value = entry.stored;
@@ -548,17 +551,18 @@ function buildEntryCard(entry) {
         actions.appendChild(force);
     }
 
-    if (entry.overridden) {
+    if (entry.overridden || entry.stale) {
         const revert = document.createElement('button');
         revert.type = 'button';
         revert.className = 'link-btn muted';
         revert.textContent = '恢复原文';
         revert.addEventListener('click', () => {
             state.dirty.set(id, {
+                id: entry.id,
+                revision: entry.revision,
                 key: entry.key,
                 source: entry.source,
                 value: null,
-                pages: entry.pages,
                 force: false
             });
             textarea.value = entry.source;
@@ -606,10 +610,11 @@ el('save-all').addEventListener('click', async () => {
     el('discard-all').disabled = true;
     el('entries').inert = true;
     const changes = Array.from(state.dirty.values()).map((item) => ({
+        id: item.id,
+        revision: item.revision,
         key: item.key,
         source: item.source,
         value: item.value,
-        pages: item.pages,
         force: item.force
     }));
     try {
@@ -791,6 +796,7 @@ async function loadSettings() {
         const mc = document.getElementById('settings-mc');
         mc.host.value = data.mc.host || '';
         mc.port.value = data.mc.port || '';
+        mc.elements.type.value = data.mc.type || 'bedrock';
         mc.srv.checked = data.mc.srv !== false;
         mc.recordCronMinutes.value = data.mc.recordCronMinutes || 2;
         mc.extraServers.value = linksToLines(data.mc.extraServers);
@@ -812,6 +818,8 @@ async function loadSettings() {
         cm.cooldownMs.value = data.comments.cooldownMs;
         cm.maxLength.value = data.comments.maxLength;
         cm.maxNick.value = data.comments.maxNick;
+        cm.pageSize.value = data.comments.pageSize;
+        el('settings-site').siteName.value = data.site.name;
 
         const providerForm = document.getElementById('comment-provider-form');
         if (providerForm) {
@@ -833,9 +841,11 @@ async function saveSettings() {
     const cm = document.getElementById('settings-comments');
     const vw = document.getElementById('settings-views');
     const payload = {
+        site: { name: el('settings-site').siteName.value.trim() },
         mc: {
             host: mc.host.value.trim(),
             port: Number(mc.port.value) || 41657,
+            type: mc.elements.type.value,
             srv: mc.srv.checked,
             recordCronMinutes: Number(mc.recordCronMinutes.value) || 2,
             extraServers: linesToLinks(mc.extraServers.value)
@@ -856,7 +866,8 @@ async function saveSettings() {
             requireEmail: cm.requireEmail.checked,
             cooldownMs: Number(cm.cooldownMs.value) || 0,
             maxLength: Number(cm.maxLength.value) || 600,
-            maxNick: Number(cm.maxNick.value) || 24
+            maxNick: Number(cm.maxNick.value) || 24,
+            pageSize: Number(cm.pageSize.value) || 50
         },
         views: {
             cooldownMs: Number(vw.cooldownMs.value) || 0
@@ -871,6 +882,18 @@ async function saveSettings() {
 }
 
 el('settings-save')?.addEventListener('click', saveSettings);
+el('settings-status-refresh')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        const status = await api('/api/admin/status/refresh', { method: 'POST' });
+        showToast(status.online ? `主服在线：${status.players.online}/${status.players.max}` : `主服离线：${status.error}`, status.online ? 'ok' : 'error');
+    } catch (error) {
+        showToast(error.message, 'error');
+    } finally {
+        button.disabled = false;
+    }
+});
 
 /* ---------------- 内容库（数据库内容管理） ---------------- */
 
@@ -1193,7 +1216,8 @@ el('db-seed').addEventListener('click', async (event) => {
     button.disabled = true;
     try {
         const result = await api('/api/admin/content/seed', { method: 'POST' });
-        showToast(`已补齐 ${result.inserted} 条初始内容`, 'ok');
+        const skipped = result.skipped || [];
+        showToast(`已补齐 ${result.inserted} 条初始内容${skipped.length ? `；跳过：${skipped.join('、')}` : ''}`, skipped.length ? 'error' : 'ok');
         if (dbState.currentType) await loadDbItems(dbState.currentType);
     } catch (error) {
         showToast(error.message, 'error');

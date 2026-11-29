@@ -31,7 +31,7 @@ const ATTR_TARGETS = [
   { selector: '#content iframe, .content-box iframe', attr: 'height', label: '嵌入高度' }
 ];
 
-let cache = { mtime: 0, data: null };
+let cache = { stamp: '', data: null };
 
 function blankStore() {
   return { version: 2, updatedAt: null, entries: {} };
@@ -41,17 +41,20 @@ function loadStore() {
   let stat;
   try {
     stat = fs.statSync(CONTENT_FILE);
-  } catch {
-    return blankStore();
+  } catch (error) {
+    if (error.code === 'ENOENT') return blankStore();
+    throw error;
   }
-  if (cache.data && cache.mtime === stat.mtimeMs) return cache.data;
+  const stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  if (cache.data && cache.stamp === stamp) return cache.data;
   try {
     const raw = JSON.parse(fs.readFileSync(CONTENT_FILE, 'utf8'));
-    const data = { ...blankStore(), ...raw, entries: raw.entries || {} };
-    cache = { mtime: stat.mtimeMs, data };
+    if (!raw?.entries || typeof raw.entries !== 'object' || Array.isArray(raw.entries)) throw new Error('Invalid entries');
+    const data = { ...blankStore(), ...raw };
+    cache = { stamp, data };
     return data;
-  } catch {
-    return blankStore();
+  } catch (cause) {
+    throw new Error(`Cannot read CMS store: ${CONTENT_FILE}`, { cause });
   }
 }
 
@@ -61,7 +64,8 @@ function saveStore(store) {
   const tmp = `${CONTENT_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
   fs.renameSync(tmp, CONTENT_FILE);
-  cache = { mtime: fs.statSync(CONTENT_FILE).mtimeMs, data: store };
+  const stat = fs.statSync(CONTENT_FILE);
+  cache = { stamp: `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`, data: store };
 }
 
 function walkHtml(dir = ROOT, out = []) {
@@ -413,7 +417,7 @@ function injectClientRuntime(html, blockEditor) {
     '<script src="/lib/marked.min.js" data-qy-global="1"></script>',
     '<script src="/lib/comments-widget.js?v=20261121-dynamic-blocks" data-qy-global="1"></script>',
     '<script src="/lib/qy-widgets.js" data-qy-global="1"></script>',
-    '<script src="/lib/qy-blocks.js?v=20261122-managed-pages" data-qy-global="1"></script>',
+    '<script src="/lib/qy-blocks.js?v=20261127-layout-revisions" data-qy-global="1"></script>',
     '<script src="/lib/qy-nav.js?v=20261122-loading" data-qy-global="1"></script>'
   ].join('\n');
   let output = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tags}\n</head>`) : tags + html;
@@ -475,7 +479,14 @@ function listOriginalSections(file) {
   const doc = cheerio.load(html, { sourceCodeLocationInfo: true });
   const sections = originalSections(doc, sitePath);
   const ids = new Map(sections.map(({ node, id }) => [node, id]));
-  return sections.map(({ node, id, label }) => ({ id, label, ancestors: doc(node).parents().toArray().map((parent) => ids.get(parent)).filter(Boolean) }));
+  return sections.map(({ node, id, label }) => {
+    const ancestors = [];
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      // Traverse all DOM ancestors, including containers that are not movable.
+      if (ids.has(parent)) ancestors.push(ids.get(parent));
+    }
+    return { id, label, ancestors };
+  });
 }
 
 function renderPage(file, { blockEditor = false, canEdit = false } = {}) {
@@ -527,8 +538,16 @@ function renderPage(file, { blockEditor = false, canEdit = false } = {}) {
   return injectClientRuntime(html, blockEditor);
 }
 
+function entryRevision(store, key) {
+  const entry = store.entries[key];
+  return entry ? crypto.createHash('sha256').update(JSON.stringify(entry)).digest('hex') : null;
+}
+
 function saveEntries(changes) {
-  const store = loadStore();
+  const current = loadStore();
+  const conflicts = changes.filter((change) => change.revision !== entryRevision(current, change.key));
+  if (conflicts.length) return { conflicts: conflicts.map(({ key }) => key) };
+  const store = { ...current, entries: { ...current.entries } };
   let updated = 0;
   let removed = 0;
 
@@ -581,6 +600,7 @@ module.exports = {
   listOriginalSections,
   renderPage,
   saveEntries,
+  entryRevision,
   stats,
   loadStore
 };

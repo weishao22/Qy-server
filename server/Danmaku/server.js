@@ -22,6 +22,8 @@ const RATE_WINDOW_MS = Number(process.env.RATE_WINDOW_MS) || 10000;
 const RATE_WINDOW_LIMIT = Number(process.env.RATE_WINDOW_LIMIT) || 8;
 const HEARTBEAT_INTERVAL_MS = Number(process.env.HEARTBEAT_INTERVAL_MS) || 30000;
 const MAX_PAYLOAD_BYTES = Number(process.env.MAX_PAYLOAD_BYTES) || 4096;
+const MAX_CONNECTIONS = 200;
+const MAX_RECENT = 80;
 const BANNED_WORDS_FILE = path.resolve(
   __dirname,
   process.env.BANNED_WORDS_FILE || 'banned-words.json'
@@ -34,7 +36,6 @@ const ALLOWED_ORIGINS = String(process.env.ALLOWED_ORIGINS || '')
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', true);
 
 app.use(cors({
   origin: ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : true,
@@ -43,6 +44,7 @@ app.use(cors({
 }));
 
 const rooms = new Map();
+const recent = [];
 
 function getRoom(channel) {
   let room = rooms.get(channel);
@@ -53,9 +55,15 @@ function getRoom(channel) {
   return room;
 }
 
-function send(ws, payload) {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+function send(ws, data) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    if (ws.bufferedAmount > 256 * 1024) return ws.terminate();
+    ws.send(data, (error) => {
+      if (error) ws.terminate();
+    });
+  } catch {
+    ws.terminate();
   }
 }
 
@@ -63,11 +71,7 @@ function broadcast(channel, payload) {
   const room = rooms.get(channel);
   if (!room) return;
   const data = JSON.stringify(payload);
-  room.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(data);
-    }
-  });
+  room.forEach((client) => send(client, data));
 }
 
 function normalizeChannel(value) {
@@ -164,8 +168,8 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 
 function rejectUpgrade(socket, status, message) {
-  socket.write('HTTP/1.1 ' + status + ' ' + message + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-  socket.destroy();
+  socket.on('error', () => socket.destroy());
+  socket.end('HTTP/1.1 ' + status + ' ' + message + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 }
 
 server.on('upgrade', (request, socket, head) => {
@@ -186,6 +190,10 @@ server.on('upgrade', (request, socket, head) => {
     rejectUpgrade(socket, 403, 'Forbidden');
     return;
   }
+  if (wss.clients.size >= MAX_CONNECTIONS) {
+    rejectUpgrade(socket, 503, 'Service Unavailable');
+    return;
+  }
 
   wss.handleUpgrade(request, socket, head, (ws) => {
     wss.emit('connection', ws, request);
@@ -193,6 +201,8 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 wss.on('connection', (ws, request) => {
+  const reply = (payload) => send(ws, JSON.stringify(payload));
+  ws.on('error', () => ws.terminate());
   let channel = 'default';
   try {
     const url = new URL(request.url, 'http://localhost');
@@ -210,12 +220,14 @@ wss.on('connection', (ws, request) => {
   ws.rateWindowStart = Date.now();
   ws.rateCount = 0;
 
-  send(ws, {
+  reply({
     type: 'welcome',
     channel: channel,
     online: room.size,
     maxLength: MAX_TEXT_LENGTH
   });
+  const history = recent.filter((item) => item.channel === channel).slice(-30);
+  if (history.length) reply({ type: 'history', messages: history });
   broadcast(channel, { type: 'online', count: room.size });
 
   ws.on('pong', () => {
@@ -227,17 +239,17 @@ wss.on('connection', (ws, request) => {
     try {
       payload = JSON.parse(raw.toString());
     } catch (err) {
-      send(ws, { type: 'error', message: '弹幕格式不正确' });
+      reply({ type: 'error', message: '弹幕格式不正确' });
       return;
     }
 
     if (!payload || typeof payload !== 'object') {
-      send(ws, { type: 'error', message: '弹幕格式不正确' });
+      reply({ type: 'error', message: '弹幕格式不正确' });
       return;
     }
 
     if (payload.type === 'ping') {
-      send(ws, { type: 'pong', at: Date.now() });
+      reply({ type: 'pong', at: Date.now() });
       return;
     }
 
@@ -245,28 +257,31 @@ wss.on('connection', (ws, request) => {
 
     const text = normalizeText(payload.text);
     if (!text) {
-      send(ws, { type: 'error', message: '弹幕内容不能为空' });
+      reply({ type: 'error', message: '弹幕内容不能为空' });
       return;
     }
 
     const rateError = checkRate(ws);
     if (rateError) {
-      send(ws, { type: 'error', message: rateError });
+      reply({ type: 'error', message: rateError });
       return;
     }
 
     if (findBannedWord(text)) {
-      send(ws, { type: 'error', message: '弹幕包含违禁词，请修改后重试' });
+      reply({ type: 'error', message: '弹幕包含违禁词，请修改后重试' });
       return;
     }
 
-    broadcast(channel, {
+    const message = {
       type: 'danmaku',
       id: crypto.randomUUID(),
       channel: channel,
       text: text,
       at: Date.now()
-    });
+    };
+    recent.push(message);
+    if (recent.length > MAX_RECENT) recent.shift();
+    broadcast(channel, message);
   });
 
   ws.on('close', () => {
@@ -280,7 +295,6 @@ wss.on('connection', (ws, request) => {
     broadcast(channel, { type: 'online', count: currentRoom.size });
   });
 
-  ws.on('error', () => {});
 });
 
 const heartbeatTimer = setInterval(() => {
@@ -340,6 +354,11 @@ function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
+server.on('error', (error) => {
+  console.error(`[danmaku] ${apiHost}:${apiPort}: ${error.message}`);
+  clearInterval(heartbeatTimer);
+  process.exitCode = 1;
+});
 server.listen(apiPort, apiHost, () => {
   const address = apiHost === '0.0.0.0' ? 'localhost' : apiHost;
   console.log('弹幕服务已启动：http://' + address + ':' + apiPort + '  WebSocket: ' + wsApiPath);

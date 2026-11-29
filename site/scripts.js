@@ -59,14 +59,13 @@ function templateTextNodes(content) {
   const nodes = [];
   const walk = (node) => {
     if (node.type === 'text' && node.sourceCodeLocation) {
-      const value = node.data;
-      const start = (/^\s*/.exec(value) || [''])[0].length;
-      const end = value.length - (/\s*$/.exec(value) || [''])[0].length;
-      if (end > start) {
+      const { startOffset, endOffset } = node.sourceCodeLocation;
+      const raw = content.slice(startOffset, endOffset);
+      if (node.data.trim()) {
         nodes.push({
-          source: value.slice(start, end),
-          start: node.sourceCodeLocation.startOffset + start,
-          end: node.sourceCodeLocation.startOffset + end,
+          source: node.data.trim(),
+          start: startOffset + (raw.length - raw.trimStart().length),
+          end: startOffset + raw.trimEnd().length,
           tag: (node.parent && node.parent.tagName ? node.parent.tagName : 'text').toLowerCase()
         });
       }
@@ -139,7 +138,7 @@ function patchTemplates(meta, store, source) {
       splices.push({
         start: tpl.contentStart + node.start,
         end: tpl.contentStart + node.end,
-        text: String(entry.value)
+        text: escapeForQuote(String(entry.value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'), '`')
       });
     });
   }
@@ -264,7 +263,7 @@ function escapeForQuote(value, quote) {
   out = out.replace(/\\/g, '\\\\');
   if (quote === "'") out = out.replace(/'/g, "\\'");
   if (quote === '"') out = out.replace(/"/g, '\\"');
-  out = out.replace(/\r?\n/g, '\\n');
+  out = out.replace(/\r\n?|\n/g, '\\n');
   return out;
 }
 
@@ -339,6 +338,7 @@ function allRoutes() {
 }
 
 function patchRoute(route, store) {
+  if (route === '/lib/AllComponents.js') route = '/web/lib/AllComponents.js';
   const tpl = HTML_TEMPLATES.find((meta) => `/${meta.file}` === route);
   const scr = SCRIPT_FILES.find((meta) => `/${meta.file}` === route);
   const meta = tpl || scr;
@@ -350,6 +350,7 @@ function patchRoute(route, store) {
 }
 
 function routeInfo(route) {
+  if (route === '/lib/AllComponents.js') route = '/web/lib/AllComponents.js';
   const tpl = HTML_TEMPLATES.find((meta) => `/${meta.file}` === route);
   if (tpl) return { ...tpl, kind: 'template' };
   const scr = SCRIPT_FILES.find((meta) => `/${meta.file}` === route);

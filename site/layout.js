@@ -9,7 +9,7 @@ const { sanitizeHtml } = require('./sanitize');
 const marked = require('../web/lib/marked.min');
 
 const FILE = path.join(settings.DATA_DIR, 'pages-layout.json');
-let cache = { mtime: 0, data: null };
+let cache = { stamp: '', data: null };
 
 /* ---------------- 模块库定义（后台编辑菜单使用） ---------------- */
 
@@ -313,12 +313,15 @@ function load() {
   let stat;
   try {
     stat = fs.statSync(FILE);
-  } catch {
-    return blank();
+  } catch (error) {
+    if (error.code === 'ENOENT') return blank();
+    throw error;
   }
-  if (cache.data && cache.mtime === stat.mtimeMs) return cache.data;
+  const stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  if (cache.data && cache.stamp === stamp) return cache.data;
   try {
     const raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    if (!raw?.pages || typeof raw.pages !== 'object' || Array.isArray(raw.pages)) throw new Error('Invalid pages');
     const pages = {};
     if (raw && raw.pages && typeof raw.pages === 'object') {
       for (const key of Object.keys(raw.pages)) {
@@ -335,10 +338,10 @@ function load() {
       if (Array.isArray(values)) hiddenOriginals[normalizePath(key)] = values.filter((id) => typeof id === 'string');
     }
     const data = { version: 1, pages, published, hiddenOriginals };
-    cache = { mtime: stat.mtimeMs, data };
+    cache = { stamp, data };
     return data;
-  } catch {
-    return blank();
+  } catch (cause) {
+    throw new Error(`Cannot read layout store: ${FILE}`, { cause });
   }
 }
 
@@ -347,7 +350,8 @@ function persist(data) {
   const tmp = `${FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmp, FILE);
-  cache = { mtime: fs.statSync(FILE).mtimeMs, data };
+  const stat = fs.statSync(FILE);
+  cache = { stamp: `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`, data };
 }
 
 function getLayout(sitePath, { publishedOnly = false } = {}) {
@@ -362,11 +366,21 @@ function getHiddenOriginals(sitePath) {
   return load().hiddenOriginals[normalizePath(sitePath)] || [];
 }
 
-function setLayout(sitePath, blocks, { publish = false, hiddenOriginals } = {}) {
+function layoutRevision(sitePath) {
   const data = load();
   const key = normalizePath(sitePath);
-  data.pages[key] = (Array.isArray(blocks) ? blocks : []).filter((b) => b && b.type).map(normalizeBlock);
-  if (publish) data.published[key] = true;
+  return crypto.createHash('sha256').update(JSON.stringify([
+    data.pages[key], data.published[key] === true, data.hiddenOriginals[key]
+  ])).digest('hex');
+}
+
+function setLayout(sitePath, blocks, { publish, hiddenOriginals } = {}) {
+  const current = load();
+  const data = { ...current, pages: { ...current.pages }, published: { ...current.published }, hiddenOriginals: { ...current.hiddenOriginals } };
+  const key = normalizePath(sitePath);
+  if (blocks !== undefined) data.pages[key] = blocks.filter((b) => b && b.type).map(normalizeBlock);
+  if (publish === true) data.published[key] = true;
+  else if (publish === false) delete data.published[key];
   if (hiddenOriginals?.length) data.hiddenOriginals[key] = hiddenOriginals;
   else if (hiddenOriginals) delete data.hiddenOriginals[key];
   persist(data);
@@ -374,7 +388,8 @@ function setLayout(sitePath, blocks, { publish = false, hiddenOriginals } = {}) 
 }
 
 function removeLayout(sitePath) {
-  const data = load();
+  const current = load();
+  const data = { ...current, pages: { ...current.pages }, published: { ...current.published }, hiddenOriginals: { ...current.hiddenOriginals } };
   const key = normalizePath(sitePath);
   if (Object.prototype.hasOwnProperty.call(data.pages, key)) {
     delete data.pages[key];
@@ -616,6 +631,7 @@ module.exports = {
   TYPES,
   getLayout,
   getHiddenOriginals,
+  layoutRevision,
   setLayout,
   removeLayout,
   renderBlocks,

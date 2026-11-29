@@ -7,10 +7,11 @@ const auth = require('../auth');
 
 const WS_PATHS = new Set(['/api/danmaku/ws', '/ws', '/danmaku/ws']);
 const MAX_RECENT = 80;
+const MAX_CONNECTIONS = 200;
+const MAX_BUFFERED_BYTES = 256 * 1024;
 
 const rooms = new Map();
 const recent = [];
-const clients = new Set();
 
 function getRoom(channel) {
   let room = rooms.get(channel);
@@ -21,17 +22,23 @@ function getRoom(channel) {
   return room;
 }
 
-function send(ws, payload) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+function send(ws, data) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    if (ws.bufferedAmount > MAX_BUFFERED_BYTES) return ws.terminate();
+    ws.send(data, (error) => {
+      if (error) ws.terminate();
+    });
+  } catch {
+    ws.terminate();
+  }
 }
 
 function broadcast(channel, payload) {
   const room = rooms.get(channel);
   if (!room) return;
   const data = JSON.stringify(payload);
-  room.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) client.send(data);
-  });
+  room.forEach((client) => send(client, data));
 }
 
 function normalizeChannel(value) {
@@ -76,21 +83,11 @@ function pushRecent(message) {
 
 function mount(httpServer, app) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const rates = new Map();
 
   function reject(socket, status, message) {
-    socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    socket.destroy();
-  }
-
-  function parseCookie(header) {
-    const out = {};
-    if (!header) return out;
-    for (const part of header.split(';')) {
-      const index = part.indexOf('=');
-      if (index < 0) continue;
-      out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
-    }
-    return out;
+    socket.on('error', () => socket.destroy());
+    socket.end(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   }
 
   httpServer.on('upgrade', (request, socket, head) => {
@@ -105,17 +102,23 @@ function mount(httpServer, app) {
       reject(socket, 404, 'Not Found');
       return;
     }
-    const token = parseCookie(request.headers.cookie)['qy_admin'] || '';
+    const token = auth.sessionToken(request.headers.cookie);
     if (!auth.validateSession(token)) {
       reject(socket, 401, 'Unauthorized');
       return;
     }
+    if (wss.clients.size >= MAX_CONNECTIONS) {
+      reject(socket, 503, 'Service Unavailable');
+      return;
+    }
     wss.handleUpgrade(request, socket, head, (ws) => {
+      ws.sessionToken = token;
       wss.emit('connection', ws, request);
     });
   });
 
   wss.on('connection', (ws, request) => {
+    const reply = (payload) => send(ws, JSON.stringify(payload));
     const config = settings.danmaku();
     let channel = 'default';
     try {
@@ -127,17 +130,12 @@ function mount(httpServer, app) {
 
     const room = getRoom(channel);
     room.add(ws);
-    clients.add(ws);
-
-    ws.channel = channel;
     ws.isAlive = true;
-    ws.lastMessageAt = 0;
-    ws.rateWindowStart = Date.now();
-    ws.rateCount = 0;
+    ws.on('error', () => ws.terminate());
 
-    send(ws, { type: 'welcome', channel, online: room.size, maxLength: config.maxTextLength });
+    reply({ type: 'welcome', channel, online: room.size, maxLength: config.maxTextLength });
     if (recent.length) {
-      send(ws, { type: 'history', messages: recent.filter((item) => item.channel === channel).slice(-30) });
+      reply({ type: 'history', messages: recent.filter((item) => item.channel === channel).slice(-30) });
     }
     broadcast(channel, { type: 'online', count: room.size });
 
@@ -146,17 +144,18 @@ function mount(httpServer, app) {
     });
 
     ws.on('message', (raw) => {
+      if (!auth.validateSession(ws.sessionToken)) return ws.close(1008);
       let payload;
       try {
         payload = JSON.parse(raw.toString());
       } catch {
-        send(ws, { type: 'error', message: '弹幕格式不正确' });
+        reply({ type: 'error', message: '弹幕格式不正确' });
         return;
       }
       if (!payload || typeof payload !== 'object') return;
 
       if (payload.type === 'ping') {
-        send(ws, { type: 'pong', at: Date.now() });
+        reply({ type: 'pong', at: Date.now() });
         return;
       }
       if (payload.type !== 'danmaku') return;
@@ -164,28 +163,33 @@ function mount(httpServer, app) {
       const live = settings.danmaku();
       const text = normalizeText(payload.text, Math.max(1, Number(live.maxTextLength) || 80));
       if (!text) {
-        send(ws, { type: 'error', message: '弹幕内容不能为空' });
+        reply({ type: 'error', message: '弹幕内容不能为空' });
         return;
       }
 
       const now = Date.now();
-      if (now - ws.lastMessageAt < (Number(live.cooldownMs) || 1200)) {
-        send(ws, { type: 'error', message: '发送太快了，请稍后再试' });
+      let rate = rates.get(ws.sessionToken);
+      if (!rate) {
+        rate = { lastMessageAt: 0, windowStart: now, count: 0 };
+        rates.set(ws.sessionToken, rate);
+      }
+      if (now - rate.lastMessageAt < (live.cooldownMs ?? 1200)) {
+        reply({ type: 'error', message: '发送太快了，请稍后再试' });
         return;
       }
-      if (now - ws.rateWindowStart >= (Number(live.rateWindowMs) || 10000)) {
-        ws.rateWindowStart = now;
-        ws.rateCount = 0;
+      if (now - rate.windowStart >= (Number(live.rateWindowMs) || 10000)) {
+        rate.windowStart = now;
+        rate.count = 0;
       }
-      if (ws.rateCount >= (Number(live.rateWindowLimit) || 8)) {
-        send(ws, { type: 'error', message: '弹幕发送过于频繁，请稍后再试' });
+      if (rate.count >= (Number(live.rateWindowLimit) || 8)) {
+        reply({ type: 'error', message: '弹幕发送过于频繁，请稍后再试' });
         return;
       }
-      ws.lastMessageAt = now;
-      ws.rateCount += 1;
+      rate.lastMessageAt = now;
+      rate.count += 1;
 
       if (findBannedWord(text, live.bannedWords)) {
-        send(ws, { type: 'error', message: '弹幕包含违禁词，请修改后重试' });
+        reply({ type: 'error', message: '弹幕包含违禁词，请修改后重试' });
         return;
       }
 
@@ -202,7 +206,6 @@ function mount(httpServer, app) {
     });
 
     ws.on('close', () => {
-      clients.delete(ws);
       const current = rooms.get(channel);
       if (!current) return;
       current.delete(ws);
@@ -212,13 +215,15 @@ function mount(httpServer, app) {
       }
       broadcast(channel, { type: 'online', count: current.size });
     });
-
-    ws.on('error', () => {});
   });
 
   const heartbeat = setInterval(() => {
+    const cutoff = Date.now() - 120000;
+    for (const [token, rate] of rates) {
+      if (rate.lastMessageAt <= cutoff || !auth.validateSession(token)) rates.delete(token);
+    }
     wss.clients.forEach((ws) => {
-      if (ws.isAlive === false) {
+      if (ws.isAlive === false || !auth.validateSession(ws.sessionToken)) {
         ws.terminate();
         return;
       }
@@ -227,6 +232,7 @@ function mount(httpServer, app) {
     });
   }, 30000);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
+  httpServer.once('close', () => clearInterval(heartbeat));
 
   app.get(['/health', '/api/danmaku/health'], (req, res) => {
     res.json({ ok: true, rooms: rooms.size, clients: wss.clients.size, uptime: Math.round(process.uptime()) });

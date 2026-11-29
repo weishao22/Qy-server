@@ -8,6 +8,8 @@ const http = require('http');
 const express = require('express');
 const axios = require('axios');
 const rateLimit = require('express-rate-limit');
+const { once } = require('node:events');
+const { readSseData } = require('./site/services/sse');
 
 const cms = require('./site/cms');
 const data = require('./site/data');
@@ -33,7 +35,7 @@ const allowedOrigins = (
 const aiConfig = {
     apiUrl: 'https://api.deepseek.com/v1/chat/completions',
     apiKey: process.env.DEEPSEEK_API_KEY,
-    model: 'deepseek-v4-flash',
+    model: 'deepseek-flash',
     maxTokens: 2048,
     temperature: 0.7,
     timeout: 30000,
@@ -338,12 +340,15 @@ async function queryWebInfo(query, site, filetype, fetch_full, sort, time_range)
 function cleanChunk(chunk) {
     delete chunk.system_fingerprint;
     delete chunk.id;
+    for (const { delta } of chunk.choices || []) {
+        if (delta) delete delta.reasoning_content;
+    }
     return chunk;
 }
 
 const ROOT = cms.ROOT;
 const WEB_DIR = path.join(ROOT, 'web');
-const PORT = Number(process.env.PORT) || 5000;
+const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 5000;
 const HOST = process.env.HOST || '0.0.0.0';
 const ADMIN_DIR = path.join(__dirname, 'site', 'admin');
 const adminEnabled = auth.initialize();
@@ -376,6 +381,9 @@ const MIME = {
 };
 
 const app = express();
+const trustedProxies = (process.env.TRUST_PROXY || '').split(',').map(value => value.trim()).filter(Boolean);
+if (trustedProxies.some(value => /^(?:0\.0\.0\.0|::)\/0$/.test(value))) throw new Error('TRUST_PROXY must not trust all addresses');
+if (trustedProxies.length) app.set('trust proxy', trustedProxies);
 app.disable('x-powered-by');
 app.disable('etag');
 app.use(function (req, res, next) {
@@ -535,7 +543,7 @@ app.delete('/api/admin/content/:id', requireAuth, (req, res) => {
 });
 
 app.post('/api/admin/content/seed', requireAuth, (req, res) => {
-  res.json({ ok: true, inserted: contentDb.seedFromJson() });
+  res.json({ ok: true, ...contentDb.seedFromJson() });
 });
 
 /* ---------------- 页面区块布局 ---------------- */
@@ -545,30 +553,14 @@ app.get('/api/site/layout', requireAuth, (req, res) => {
   const blocks = layoutStore.getLayout(sitePath);
   const file = resolveHtmlFile(sitePath);
   res.setHeader('Cache-Control', 'no-cache');
-  res.json({ path: sitePath, exists: blocks !== null, blocks: blocks || [],
+  res.json({ path: sitePath, revision: layoutStore.layoutRevision(sitePath), exists: blocks !== null, blocks: blocks || [],
     ...(cms.managedPageFile(sitePath) === file ? { published: layoutStore.getLayout(sitePath, { publishedOnly: true }) !== null } : {}),
     ...(req.query.editor === '1' ? { html: layoutStore.renderBlocks(blocks, { sitePath, blockEditor: true }) } : {}),
     originals: cms.listOriginalSections(file), hiddenOriginals: layoutStore.getHiddenOriginals(sitePath) });
 });
 
-function parseCookies(req) {
-  const header = req.headers.cookie;
-  const out = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const index = part.indexOf('=');
-    if (index < 0) continue;
-    try {
-      out[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
-    } catch {
-      // A malformed cookie must not prevent public pages from rendering.
-    }
-  }
-  return out;
-}
-
 function getSessionToken(req) {
-  return parseCookies(req).qy_admin || '';
+  return auth.sessionToken(req.headers.cookie);
 }
 
 function requireSession(req, res, next) {
@@ -674,14 +666,12 @@ app.get('/api/admin/entries', requireAuth, (req, res) => {
   const source = typeof req.query.source === 'string' ? req.query.source : undefined;
   const query = typeof req.query.q === 'string' && req.query.q ? req.query.q : undefined;
   const store = cms.loadStore();
+  const sendEntries = (entries) => res.json({ entries: entries.map((entry) => ({
+    ...entry, revision: cms.entryRevision(store, entry.key)
+  })), stats: cms.stats() });
   if (source) {
     const entries = data.listEntries(source, store, query);
-    if (entries.length) {
-      res.json({ entries, stats: cms.stats() });
-      return;
-    }
-    res.json({ entries: scripts.listEntries(source, store, query), stats: cms.stats() });
-    return;
+    return sendEntries(entries.length ? entries : scripts.listEntries(source, store, query));
   }
   let entries;
   if (query && !page) {
@@ -695,25 +685,40 @@ app.get('/api/admin/entries', requireAuth, (req, res) => {
   } else {
     entries = cms.listEntries({ page, query });
   }
-  res.json({ entries, stats: cms.stats() });
+  return sendEntries(entries);
 });
 
 app.post('/api/admin/save', requireAuth, (req, res) => {
   const { changes } = req.body || {};
-  if (!Array.isArray(changes)) {
-    res.status(400).json({ error: 'changes 必须是数组' });
-    return;
+  if (!Array.isArray(changes) || !changes.length || changes.length > 1000 || changes.some((change) =>
+    !change || typeof change.id !== 'string' || typeof change.key !== 'string' || !/^[a-f0-9]{16}$/.test(change.key) ||
+    typeof change.source !== 'string' || (change.value !== null && typeof change.value !== 'string') ||
+    (change.revision !== null && (typeof change.revision !== 'string' || !/^[a-f0-9]{64}$/.test(change.revision))))) {
+    return res.status(400).json({ error: '修改格式无效，请刷新后重试' });
   }
-  res.json({ ok: true, ...cms.saveEntries(changes) });
-});
-
-app.post('/api/admin/inline-save', requireAuth, (req, res) => {
-  const { changes } = req.body || {};
-  if (!Array.isArray(changes)) {
-    res.status(400).json({ error: 'changes 必须是数组' });
-    return;
+  const store = cms.loadStore();
+  const entriesByRoute = new Map();
+  const keys = new Set();
+  let pageEntries;
+  for (const change of changes) {
+    if (keys.has(change.key)) return res.status(400).json({ error: '同一批次包含重复的文字修改，请保留一份后重试' });
+    keys.add(change.key);
+    const route = change.id.slice(0, change.id.lastIndexOf('#'));
+    if (!entriesByRoute.has(route)) {
+      const entries = scripts.routeInfo(route) ? scripts.listEntries(route, store)
+        : data.allSources().some((item) => item.route === route) ? data.listEntries(route, store) : null;
+      if (entries) entriesByRoute.set(route, new Map(entries.map((entry) => [entry.id, entry])));
+      else entriesByRoute.set(route, pageEntries ??= new Map(cms.listEntries().map((entry) => [entry.id, entry])));
+    }
+    const entry = entriesByRoute.get(route).get(change.id);
+    if (!entry || entry.key !== change.key || entry.source !== change.source) {
+      return res.status(409).json({ error: '源文字已变更，请刷新后重新应用修改', conflicts: [change.key] });
+    }
+    change.pages = entry.pages;
   }
-  res.json({ ok: true, ...cms.saveEntries(changes) });
+  const result = cms.saveEntries(changes);
+  if (result.conflicts) return res.status(409).json({ error: '其他管理请求已修改这些文字，请刷新后重新应用修改', ...result });
+  res.json({ ok: true, ...result });
 });
 
 /* ---------------- 控制台小组件 ---------------- */
@@ -831,6 +836,7 @@ app.route('/api/site/layout')
   .put(requireAuth, (req, res) => {
     const sitePath = resolveBlockPage(req.body?.path);
     if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
+    if (req.body.revision !== layoutStore.layoutRevision(sitePath)) return res.status(409).json({ error: '布局已变更，请刷新后重试' });
     const blocks = req.body.blocks;
     const hiddenOriginals = req.body.hiddenOriginals;
     const ids = new Set();
@@ -854,11 +860,22 @@ app.route('/api/site/layout')
       }
     }
     layoutStore.renderBlocks(blocks, { sitePath });
-    res.json({ ok: true, path: sitePath, blocks: layoutStore.setLayout(sitePath, blocks, { publish: true, hiddenOriginals }) });
+    const saved = layoutStore.setLayout(sitePath, blocks, { publish: true, hiddenOriginals });
+    res.json({ ok: true, path: sitePath, blocks: saved, revision: layoutStore.layoutRevision(sitePath) });
+  })
+  .patch(requireAuth, (req, res) => {
+    const sitePath = resolveBlockPage(req.body?.path);
+    if (!sitePath || !cms.managedPageFile(sitePath) || layoutStore.getLayout(sitePath) === null) {
+      return res.status(404).json({ error: '找不到已保存的托管布局' });
+    }
+    if (req.body.revision !== layoutStore.layoutRevision(sitePath)) return res.status(409).json({ error: '布局已变更，请刷新后重试' });
+    layoutStore.setLayout(sitePath, undefined, { publish: false });
+    res.json({ ok: true, published: false, revision: layoutStore.layoutRevision(sitePath) });
   })
   .delete(requireAuth, (req, res) => {
     const sitePath = resolveBlockPage(req.query.path);
     if (!sitePath) return res.status(404).json({ error: '找不到可编辑页面' });
+    if (req.query.revision !== layoutStore.layoutRevision(sitePath)) return res.status(409).json({ error: '布局已变更，请刷新后重试' });
     res.json({ ok: true, removed: layoutStore.removeLayout(sitePath) });
   });
 
@@ -871,6 +888,7 @@ function pickSettings(body) {
     const mc = {};
     if (typeof src.mc.host === 'string') mc.host = src.mc.host.trim().slice(0, 120);
     if (src.mc.port !== undefined) mc.port = Math.max(1, Math.min(65535, Number(src.mc.port) || 41657));
+    if (['java', 'bedrock', 'auto'].includes(src.mc.type)) mc.type = src.mc.type;
     if (src.mc.srv !== undefined) mc.srv = Boolean(src.mc.srv);
     if (src.mc.recordCronMinutes !== undefined) mc.recordCronMinutes = Math.max(1, Math.min(120, Number(src.mc.recordCronMinutes) || 2));
     if (Array.isArray(src.mc.extraServers)) {
@@ -891,7 +909,7 @@ function pickSettings(body) {
   if (src.danmaku && typeof src.danmaku === 'object') {
     const dm = {};
     if (src.danmaku.maxTextLength !== undefined) dm.maxTextLength = Math.max(1, Math.min(200, Number(src.danmaku.maxTextLength) || 80));
-    if (src.danmaku.cooldownMs !== undefined) dm.cooldownMs = Math.max(0, Math.min(60000, Number(src.danmaku.cooldownMs) || 1200));
+    if (src.danmaku.cooldownMs !== undefined) dm.cooldownMs = Math.max(0, Math.min(60000, Number(src.danmaku.cooldownMs) || 0));
     if (src.danmaku.rateWindowMs !== undefined) dm.rateWindowMs = Math.max(1000, Math.min(120000, Number(src.danmaku.rateWindowMs) || 10000));
     if (src.danmaku.rateWindowLimit !== undefined) dm.rateWindowLimit = Math.max(1, Math.min(100, Number(src.danmaku.rateWindowLimit) || 8));
     if (Array.isArray(src.danmaku.bannedWords)) dm.bannedWords = src.danmaku.bannedWords.map((w) => String(w).slice(0, 60)).filter(Boolean).slice(0, 1000);
@@ -905,7 +923,7 @@ function pickSettings(body) {
     if (src.comments.scriptUrl !== undefined) cm.scriptUrl = String(src.comments.scriptUrl || '').trim().slice(0, 300);
     if (src.comments.enabled !== undefined) cm.enabled = Boolean(src.comments.enabled);
     if (src.comments.requireEmail !== undefined) cm.requireEmail = Boolean(src.comments.requireEmail);
-    if (src.comments.cooldownMs !== undefined) cm.cooldownMs = Math.max(0, Math.min(600000, Number(src.comments.cooldownMs) || 20000));
+    if (src.comments.cooldownMs !== undefined) cm.cooldownMs = Math.max(0, Math.min(600000, Number(src.comments.cooldownMs) || 0));
     if (src.comments.maxLength !== undefined) cm.maxLength = Math.max(10, Math.min(5000, Number(src.comments.maxLength) || 600));
     if (src.comments.maxNick !== undefined) cm.maxNick = Math.max(2, Math.min(60, Number(src.comments.maxNick) || 24));
     if (src.comments.pageSize !== undefined) cm.pageSize = Math.max(1, Math.min(200, Number(src.comments.pageSize) || 50));
@@ -913,9 +931,10 @@ function pickSettings(body) {
   }
   if (src.views && typeof src.views === 'object') {
     const vw = {};
-    if (src.views.cooldownMs !== undefined) vw.cooldownMs = Math.max(0, Math.min(86400000, Number(src.views.cooldownMs) || 60000));
+    if (src.views.cooldownMs !== undefined) vw.cooldownMs = Math.max(0, Math.min(86400000, Number(src.views.cooldownMs) || 0));
     out.views = vw;
   }
+  if (typeof src.site?.name === 'string' && src.site.name.trim()) out.site = { name: src.site.name.trim().slice(0, 100) };
   return out;
 }
 
@@ -930,6 +949,10 @@ app.put('/api/admin/settings', requireAuth, (req, res) => {
 });
 
 /* ---------------- 服务状态 ---------------- */
+
+app.post('/api/admin/status/refresh', requireAuth, async (req, res) => {
+  res.json(await mc.record());
+});
 
 app.get('/api/admin/danmaku/state', requireAuth, (req, res) => {
   res.json(danmaku.state());
@@ -981,12 +1004,6 @@ app.get('/api/admin/overview', requireAuth, (req, res) => {
 app.get(['/admin', '/admin/'], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(ADMIN_DIR, 'index.html'));
-});
-
-app.get('/admin-assets/inline.js', (req, res) => {
-  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.send('/* 旧的文字行内编辑器已停用，改用官网区块编辑器 */');
 });
 
 app.use('/admin-assets', express.static(ADMIN_DIR, {
@@ -1118,6 +1135,9 @@ app.get(/^\/(web\/)?(lib|live|search|updatelog|tools)\/.+\.js$/, (req, res, next
 // ==================== AI API 路由 ====================
 
 app.post('/api/ai/stream', async (req, res) => {
+    const abort = new AbortController();
+    const onClose = () => abort.abort();
+    res.once('close', onClose);
     try {
         const body = req.body || {};
         let messages = body.messages || (body.message ? [{ role: 'user', content: body.message }] : null);
@@ -1142,10 +1162,11 @@ app.post('/api/ai/stream', async (req, res) => {
                 messages: currentMessages,
                 tools: TOOLS,
                 tool_choice: "auto",
-                extra_body: { thinking: { type: "disabled" } }
+                thinking: { type: 'disabled' }
             }, {
                 headers: { 'Authorization': `Bearer ${aiConfig.apiKey}` },
-                timeout: aiConfig.timeout
+                timeout: aiConfig.timeout,
+                signal: abort.signal
             });
 
             const aiMessage = apiRes.data.choices[0].message;
@@ -1232,34 +1253,36 @@ app.post('/api/ai/stream', async (req, res) => {
             temperature: aiConfig.temperature,
             stream: true,
             messages: currentMessages,
-            extra_body: { thinking: { type: "disabled" } }
+            thinking: { type: 'disabled' }
         };
 
         const streamRes = await axios.post(aiConfig.apiUrl, streamPayload, {
             headers: { 'Authorization': `Bearer ${aiConfig.apiKey}` },
             responseType: 'stream',
-            timeout: aiConfig.timeout
+            timeout: aiConfig.timeout,
+            signal: abort.signal
         });
 
-        streamRes.data.on('data', (chunk) => {
-            const lines = chunk.toString().split('\n');
-            for (const line of lines) {
-                if (line.startsWith('data:')) {
-                    const jsonStr = line.slice(5).trim();
-                    if (jsonStr === '[DONE]') { res.write('data: [DONE]\n\n'); continue; }
-                    try {
-                        const parsed = JSON.parse(jsonStr);
-                        res.write(`data: ${JSON.stringify(cleanChunk(parsed))}\n\n`);
-                    } catch (e) { /* 忽略非JSON行 */ }
+        for await (const data of readSseData(streamRes.data)) {
+            let output = data;
+            if (data !== '[DONE]') {
+                try {
+                    output = JSON.stringify(cleanChunk(JSON.parse(data)));
+                } catch {
+                    continue;
                 }
             }
-        });
-
-        streamRes.data.on('end', () => res.end());
-        streamRes.data.on('error', (err) => { console.error('Stream error:', err); res.end(); });
-
+            if (!res.write(`data: ${output}\n\n`)) await once(res, 'drain', { signal: abort.signal });
+            if (data === '[DONE]') break;
+        }
+        res.end();
     } catch (err) {
+        if (abort.signal.aborted || res.destroyed) return;
+        console.error('AI response error:', err.message);
         if (!res.headersSent) res.status(500).json({ error: { message: err.message } });
+        else res.end();
+    } finally {
+        res.removeListener('close', onClose);
     }
 });
 
@@ -1273,16 +1296,20 @@ app.use('/api', (req, res) => {
 });
 
 // 静态资源中间件与兜底 404 页面（放在所有 API 路由之后）
-app.use(
-  express.static(ROOT, {
-    index: false,
-    setHeaders(res, filePath) {
-      if (/\.(woff2?|ttf|svg|png|jpe?g|webp|gif|ico|mp3|mp4|webm)$/i.test(filePath)) {
-        res.setHeader('Cache-Control', 'public, max-age=604800');
-      }
+const rootStatic = express.static(ROOT, {
+  index: false,
+  setHeaders(res, filePath) {
+    if (/\.(woff2?|ttf|svg|png|jpe?g|webp|gif|ico|mp3|mp4|webm)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800');
     }
-  })
-);
+  }
+});
+app.use((req, res, next) => {
+  let pathname;
+  try { pathname = decodeURIComponent(req.path); } catch { return next(); }
+  if (/^[/\\]+test(?:[/\\]|$)/i.test(pathname)) return next();
+  rootStatic(req, res, next);
+});
 
 app.use(express.static(WEB_DIR, {
   index: false,
@@ -1312,12 +1339,17 @@ app.use((error, req, res, _next) => {
   res.status(500).json({ error: '服务器内部错误' });
 });
 
+server.once('error', (error) => {
+  console.error(`[site] ${HOST}:${PORT}: ${error.message}`);
+  process.exitCode = 1;
+});
 server.listen(PORT, HOST, () => {
-  console.log(`QYServer 站点已启动: http://localhost:${PORT}/`);
-  console.log(`管理后台: http://localhost:${PORT}/admin`);
+  const port = server.address().port;
+  console.log(`QYServer 站点已启动: http://localhost:${port}/`);
+  console.log(`管理后台: http://localhost:${port}/admin`);
   console.log(`MC 状态接口: /api/status  |  弹幕 WebSocket: /api/danmaku/ws`);
   console.log(`AI 对话接口: /api/ai/stream  |  健康检查: /api/health`);
   if (!adminEnabled) console.warn('管理后台未启用：请在环境中配置至少 12 字符的 ADMIN_PASSWORD，然后重启服务。');
   else if (auth.mustChangePassword()) console.log('请使用配置的初始密码登录后台并修改密码。');
-  console.log('[db] 内容数据库 data/content.db 已就绪（唯一数据源，不再使用 JSON 文件）');
+  console.log('[db] 内容数据库 data/content.db 已就绪');
 });

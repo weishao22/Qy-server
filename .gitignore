@@ -5,6 +5,7 @@
 !/server/Status/
 !/server/Danmaku/
 !/server/Danmaku/.env.example
+!/server/Status/.env.example
 /server/Status/status-history.json
 /server/Status/status-history.json.tmp
 /.kilo

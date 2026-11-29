@@ -960,10 +960,36 @@
         resetBtn.textContent = managed ? '清空并取消发布' : '还原原页面';
         resetBtn.addEventListener('click', function () {
             if (editor.saving || !confirm(managed ? '清空此页区块并取消发布？' : '恢复所有原页面内容，并移除此页的附加区块？')) return;
-            api('/api/site/layout?path=' + encodeURIComponent(editor.path), { method: 'DELETE' })
+            editor.saving = true;
+            api('/api/site/layout?path=' + encodeURIComponent(editor.path) + '&revision=' + encodeURIComponent(editor.revision), { method: 'DELETE' })
                 .then(function () { editor.dirty = false; location.reload(); })
-                .catch(function (e) { toast(e.message, true); });
+                .catch(function (e) { toast(e.message, true); })
+                .finally(function () { editor.saving = false; });
         });
+
+        if (managed) {
+            var unpublish = document.createElement('button');
+            unpublish.type = 'button';
+            unpublish.className = 'qy-ghost';
+            unpublish.dataset.act = 'unpublish';
+            unpublish.textContent = '取消发布';
+            unpublish.hidden = !editor.published;
+            unpublish.addEventListener('click', function () {
+                if (editor.saving || !confirm('取消发布此页？已保存的布局和当前未保存的编辑都将保留。')) return;
+                editor.saving = true;
+                api('/api/site/layout', {
+                    method: 'PATCH',
+                    body: JSON.stringify({ path: editor.path, revision: editor.revision })
+                }).then(function (result) {
+                    editor.published = false;
+                    editor.revision = result.revision;
+                    unpublish.hidden = true;
+                    toast('页面已取消发布，布局已保留');
+                }).catch(function (e) { toast(e.message, true); })
+                    .finally(function () { editor.saving = false; });
+            });
+            actions.appendChild(unpublish);
+        }
 
         var saveBtn = document.createElement('button');
         saveBtn.type = 'button';
@@ -1175,10 +1201,14 @@
         if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
         api('/api/site/layout', {
             method: 'PUT',
-            body: JSON.stringify({ path: editor.path, blocks: ordered, hiddenOriginals: Array.from(editor.hiddenOriginals) })
-        }).then(function () {
+            body: JSON.stringify({ path: editor.path, revision: editor.revision, blocks: ordered, hiddenOriginals: Array.from(editor.hiddenOriginals) })
+        }).then(function (result) {
             editor.blocks = ordered;
-            if (editor.published !== undefined) editor.published = true;
+            editor.revision = result.revision;
+            if (editor.published !== undefined) {
+                editor.published = true;
+                document.querySelector('#qy-blocks-editorbar [data-act="unpublish"]').hidden = false;
+            }
             editor.dirty = false;
             if (btn) btn.textContent = '发布区块';
             toast('区块已发布');
@@ -1234,6 +1264,7 @@
                     types: results[0].types || [],
                     path: results[1].path || currentPath(),
                     published: results[1].published,
+                    revision: results[1].revision,
                     blocks: (results[1].blocks || []).slice(),
                     originals: new Map((results[1].originals || []).map(function (section) {
                         section.node = document.querySelector('[data-qy-original="' + section.id + '"]');
